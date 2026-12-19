@@ -15,11 +15,11 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-
 package de.chaoscaot.schemsearch;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 
@@ -39,6 +39,7 @@ public final class SchemSearch {
 
     /** Loads the native library from a file, for example {@code libschemsearch_java.so}. */
     public static void load(Path library) {
+        Objects.requireNonNull(library, "library");
         System.load(library.toAbsolutePath().toString());
     }
 
@@ -48,9 +49,9 @@ public final class SchemSearch {
     }
 
     /**
-     * Finds every position where {@code pattern} occurs in {@code schematic}.
+     * Finds positions where {@code pattern} occurs in {@code schematic}.
      *
-     * @return matches in the order the native search reports them
+     * @return at most {@code options.limit()} matches, in the order the native search reports them
      * @throws IllegalStateException if either schematic is closed
      */
     public static List<Match> search(Schematic schematic, Schematic pattern, SearchOptions options) {
@@ -63,7 +64,7 @@ public final class SchemSearch {
             long p = pattern.acquire();
             try {
                 flat = Native.search(s, p, options.ignoreBlockData(), options.ignoreAir(),
-                        options.airAsAny(), options.threshold());
+                        options.airAsAny(), options.threshold(), options.limit());
             } finally {
                 pattern.release();
             }
@@ -74,6 +75,6 @@ public final class SchemSearch {
         for (int i = 0; i < flat.length; i += 4) {
             matches.add(new Match((int) flat[i], (int) flat[i + 1], (int) flat[i + 2], flat[i + 3]));
         }
-        return List.copyOf(matches);
+        return Collections.unmodifiableList(matches);
     }
 }

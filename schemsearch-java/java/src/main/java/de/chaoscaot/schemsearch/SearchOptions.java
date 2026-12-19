@@ -15,7 +15,6 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-
 package de.chaoscaot.schemsearch;
 
 /**
@@ -25,32 +24,44 @@ package de.chaoscaot.schemsearch;
  *                        same as the CLI's {@code --ignore-data}
  * @param ignoreAir       same as the CLI's {@code --ignore-air}
  * @param airAsAny        same as the CLI's {@code --air-as-any}
- * @param threshold       minimum share of matching blocks, from 0 to 1; same as the CLI's {@code --threshold}
+ * @param threshold       minimum share of matching blocks, from 0 (inclusive) to 1 (exclusive);
+ *                        same as the CLI's {@code --threshold}. A perfect match passes any threshold,
+ *                        so use a value such as 0.999 to find only exact matches.
+ * @param limit           maximum number of matches to return, 0 for no limit; same as the CLI's {@code --limit}
  */
-public record SearchOptions(boolean ignoreBlockData, boolean ignoreAir, boolean airAsAny, float threshold) {
+public record SearchOptions(boolean ignoreBlockData, boolean ignoreAir, boolean airAsAny, float threshold,
+                            int limit) {
 
-    /** The CLI defaults: all flags off, threshold 0.9. */
-    public static final SearchOptions DEFAULT = new SearchOptions(false, false, false, 0.9f);
+    /** The CLI defaults: all flags off, threshold 0.9, at most 50 matches. */
+    public static final SearchOptions DEFAULT = new SearchOptions(false, false, false, 0.9f, 50);
 
     public SearchOptions {
-        if (!(threshold >= 0.0f && threshold <= 1.0f)) {
-            throw new IllegalArgumentException("threshold must be between 0 and 1, got " + threshold);
+        // The search returns nothing at 1.0, so reject it instead of failing silently.
+        if (!(threshold >= 0.0f && threshold < 1.0f)) {
+            throw new IllegalArgumentException("threshold must be at least 0 and below 1, got " + threshold);
+        }
+        if (limit < 0) {
+            throw new IllegalArgumentException("limit must not be negative, got " + limit);
         }
     }
 
     public SearchOptions withIgnoreBlockData(boolean ignoreBlockData) {
-        return new SearchOptions(ignoreBlockData, ignoreAir, airAsAny, threshold);
+        return new SearchOptions(ignoreBlockData, ignoreAir, airAsAny, threshold, limit);
     }
 
     public SearchOptions withIgnoreAir(boolean ignoreAir) {
-        return new SearchOptions(ignoreBlockData, ignoreAir, airAsAny, threshold);
+        return new SearchOptions(ignoreBlockData, ignoreAir, airAsAny, threshold, limit);
     }
 
     public SearchOptions withAirAsAny(boolean airAsAny) {
-        return new SearchOptions(ignoreBlockData, ignoreAir, airAsAny, threshold);
+        return new SearchOptions(ignoreBlockData, ignoreAir, airAsAny, threshold, limit);
     }
 
     public SearchOptions withThreshold(float threshold) {
-        return new SearchOptions(ignoreBlockData, ignoreAir, airAsAny, threshold);
+        return new SearchOptions(ignoreBlockData, ignoreAir, airAsAny, threshold, limit);
+    }
+
+    public SearchOptions withLimit(int limit) {
+        return new SearchOptions(ignoreBlockData, ignoreAir, airAsAny, threshold, limit);
     }
 }

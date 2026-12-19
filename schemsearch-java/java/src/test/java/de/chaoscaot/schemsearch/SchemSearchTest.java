@@ -15,14 +15,19 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-
 package de.chaoscaot.schemsearch;
 
 import java.io.IOException;
+import java.net.URI;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -35,6 +40,8 @@ import java.util.concurrent.TimeUnit;
  * <p>Usage: {@code java -Djava.library.path=<dir with lib> SchemSearchTest <tests dir>}
  */
 public final class SchemSearchTest {
+    private static final SearchOptions ALL = SearchOptions.DEFAULT.withLimit(0);
+
     private static Path tests;
     private static int failures;
 
@@ -43,13 +50,18 @@ public final class SchemSearchTest {
         SchemSearch.loadLibrary();
 
         run("search finds the CLI matches", SchemSearchTest::searchMatchesCli);
-        run("options change results like CLI flags", SchemSearchTest::optionsMatchCli);
+        run("limit truncates like the CLI", SchemSearchTest::limit);
+        run("each option changes results like its CLI flag", SchemSearchTest::optionsMatchCli);
         run("fromBytes equals load", SchemSearchTest::fromBytesEqualsLoad);
+        run("load reads paths inside a ZIP file", SchemSearchTest::loadFromZip);
         run("load errors throw IOException", SchemSearchTest::loadErrors);
         run("closed schematics are rejected", SchemSearchTest::closedSchematic);
-        run("invalid threshold is rejected", SchemSearchTest::invalidThreshold);
+        run("invalid options are rejected", SchemSearchTest::invalidOptions);
         run("pattern larger than schematic", SchemSearchTest::patternLargerThanSchematic);
+        run("schematic searched for itself", SchemSearchTest::sameSchematicTwice);
         run("concurrent searches share a pattern", SchemSearchTest::concurrentSearches);
+        run("close during a search lets it finish", SchemSearchTest::closeDuringSearch);
+        run("swapped searches racing close() do not deadlock", SchemSearchTest::swappedSearchesWithClose);
 
         if (failures > 0) {
             System.out.println(failures + " test(s) failed");
@@ -103,7 +115,7 @@ public final class SchemSearchTest {
 
     private static void searchMatchesCli() throws IOException {
         try (Schematic simple = load("simple.schem"); Schematic endstone = load("endstone.schem")) {
-            List<Match> matches = SchemSearch.search(simple, endstone);
+            List<Match> matches = SchemSearch.search(simple, endstone, ALL);
             checkEquals(97715, matches.size());
             checkEquals(new Match(30, 0, 2, 1.0f), matches.get(0));
             checkEquals(new Match(5, 0, 4, 1.0f), matches.get(49));
@@ -111,14 +123,29 @@ public final class SchemSearchTest {
         }
     }
 
+    private static void limit() throws IOException {
+        try (Schematic simple = load("simple.schem"); Schematic endstone = load("endstone.schem")) {
+            List<Match> all = SchemSearch.search(simple, endstone, ALL);
+            checkEquals(all.subList(0, 50), SchemSearch.search(simple, endstone));
+            checkEquals(all.subList(0, 3), SchemSearch.search(simple, endstone, ALL.withLimit(3)));
+        }
+    }
+
+    /** Each flag gets a case where it alone changes the result, so dropped or swapped flags fail. */
     private static void optionsMatchCli() throws IOException {
         try (Schematic random = load("Random.schem"); Schematic pattern = load("Pattern.schem")) {
             checkEquals(List.of(new Match(1, 0, 3, 1.0f)), SchemSearch.search(random, pattern));
-            SearchOptions options = SearchOptions.DEFAULT;
-            checkEquals(1, SchemSearch.search(random, pattern, options.withIgnoreBlockData(true)).size());
-            checkEquals(16, SchemSearch.search(random, pattern, options.withIgnoreAir(true)).size());
-            checkEquals(16, SchemSearch.search(random, pattern, options.withAirAsAny(true)).size());
-            checkEquals(10, SchemSearch.search(random, pattern, options.withThreshold(0.1f)).size());
+            checkEquals(10, SchemSearch.search(random, pattern, ALL.withThreshold(0.1f)).size());
+        }
+        try (Schematic dearGod = load("wargears/Dear-God.schem"); Schematic castle = load("gray_castle_complex.schem")) {
+            SearchOptions low = ALL.withThreshold(0.2f);
+            checkEquals(3115, SchemSearch.search(dearGod, castle, low).size());
+            checkEquals(3200, SchemSearch.search(dearGod, castle, low.withIgnoreBlockData(true)).size());
+        }
+        try (Schematic castle = load("gray_castle_complex.schem"); Schematic endstone = load("endstone.schem")) {
+            checkEquals(0, SchemSearch.search(castle, endstone, ALL).size());
+            checkEquals(234, SchemSearch.search(castle, endstone, ALL.withIgnoreAir(true)).size());
+            checkEquals(660, SchemSearch.search(castle, endstone, ALL.withAirAsAny(true)).size());
         }
     }
 
@@ -127,11 +154,30 @@ public final class SchemSearchTest {
         try (Schematic fromFile = load("simple.schem");
              Schematic fromBytes = Schematic.fromBytes(bytes);
              Schematic endstone = load("endstone.schem")) {
+            checkEquals(67, fromFile.width());
+            checkEquals(41, fromFile.height());
+            checkEquals(47, fromFile.length());
             checkEquals(fromFile.width(), fromBytes.width());
             checkEquals(fromFile.height(), fromBytes.height());
             checkEquals(fromFile.length(), fromBytes.length());
-            check(fromFile.width() > 0 && fromFile.height() > 0 && fromFile.length() > 0, "empty dimensions");
-            checkEquals(SchemSearch.search(fromFile, endstone), SchemSearch.search(fromBytes, endstone));
+            checkEquals(SchemSearch.search(fromFile, endstone, ALL), SchemSearch.search(fromBytes, endstone, ALL));
+        }
+    }
+
+    private static void loadFromZip() throws IOException {
+        Path zip = Files.createTempFile("schemsearch", ".zip");
+        try {
+            Files.delete(zip);
+            URI uri = URI.create("jar:" + zip.toUri());
+            try (FileSystem fs = FileSystems.newFileSystem(uri, Map.of("create", "true"))) {
+                Path inside = fs.getPath("/Pattern.schem");
+                Files.copy(tests.resolve("Pattern.schem"), inside);
+                try (Schematic fromZip = Schematic.load(inside); Schematic random = load("Random.schem")) {
+                    checkEquals(List.of(new Match(1, 0, 3, 1.0f)), SchemSearch.search(random, fromZip));
+                }
+            }
+        } finally {
+            Files.deleteIfExists(zip);
         }
     }
 
@@ -142,26 +188,24 @@ public final class SchemSearchTest {
         expectThrows(NullPointerException.class, () -> Schematic.fromBytes(null));
     }
 
-    private static void closedSchematic() throws Exception {
+    private static void closedSchematic() throws IOException {
         Schematic simple = load("simple.schem");
-        Schematic endstone = load("endstone.schem");
         simple.close();
         simple.close();
-        expectThrows(IllegalStateException.class, () -> SchemSearch.search(simple, endstone));
-        expectThrows(IllegalStateException.class, () -> SchemSearch.search(endstone, simple));
-        // A leaked read lock would block close() forever, so close on another thread.
-        ExecutorService pool = Executors.newSingleThreadExecutor();
-        try {
-            pool.submit(endstone::close).get(10, TimeUnit.SECONDS);
-        } finally {
-            pool.shutdownNow();
+        try (Schematic endstone = load("endstone.schem")) {
+            expectThrows(IllegalStateException.class, () -> SchemSearch.search(simple, endstone));
+            expectThrows(IllegalStateException.class, () -> SchemSearch.search(endstone, simple));
+            // The failed search above must not leave endstone marked as in use.
+            checkEquals(List.of(new Match(0, 0, 0, 1.0f)), SchemSearch.search(endstone, endstone));
         }
     }
 
-    private static void invalidThreshold() {
+    private static void invalidOptions() {
+        expectThrows(IllegalArgumentException.class, () -> SearchOptions.DEFAULT.withThreshold(1.0f));
         expectThrows(IllegalArgumentException.class, () -> SearchOptions.DEFAULT.withThreshold(1.5f));
         expectThrows(IllegalArgumentException.class, () -> SearchOptions.DEFAULT.withThreshold(-0.1f));
         expectThrows(IllegalArgumentException.class, () -> SearchOptions.DEFAULT.withThreshold(Float.NaN));
+        expectThrows(IllegalArgumentException.class, () -> SearchOptions.DEFAULT.withLimit(-1));
     }
 
     private static void patternLargerThanSchematic() throws IOException {
@@ -170,11 +214,17 @@ public final class SchemSearchTest {
         }
     }
 
+    private static void sameSchematicTwice() throws IOException {
+        try (Schematic endstone = load("endstone.schem")) {
+            checkEquals(List.of(new Match(0, 0, 0, 1.0f)), SchemSearch.search(endstone, endstone));
+        }
+    }
+
     private static void concurrentSearches() throws Exception {
         try (Schematic pattern = load("endstone.schem")) {
             List<Match> expected;
             try (Schematic simple = load("simple.schem")) {
-                expected = SchemSearch.search(simple, pattern);
+                expected = SchemSearch.search(simple, pattern, ALL);
             }
             ExecutorService pool = Executors.newFixedThreadPool(8);
             try {
@@ -182,7 +232,7 @@ public final class SchemSearchTest {
                 for (int i = 0; i < 32; i++) {
                     futures.add(pool.submit(() -> {
                         try (Schematic simple = load("simple.schem")) {
-                            return SchemSearch.search(simple, pattern);
+                            return SchemSearch.search(simple, pattern, ALL);
                         }
                     }));
                 }
@@ -193,5 +243,85 @@ public final class SchemSearchTest {
                 pool.shutdown();
             }
         }
+    }
+
+    private static void closeDuringSearch() throws Exception {
+        List<Match> expected;
+        try (Schematic simple = load("simple.schem"); Schematic endstone = load("endstone.schem")) {
+            expected = SchemSearch.search(simple, endstone, ALL);
+        }
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        try {
+            for (int round = 0; round < 20; round++) {
+                Schematic simple = load("simple.schem");
+                Schematic endstone = load("endstone.schem");
+                CountDownLatch started = new CountDownLatch(4);
+                List<Future<List<Match>>> futures = new ArrayList<>();
+                for (int i = 0; i < 4; i++) {
+                    futures.add(pool.submit(() -> {
+                        started.countDown();
+                        return SchemSearch.search(simple, endstone, ALL);
+                    }));
+                }
+                started.await();
+                simple.close();
+                endstone.close();
+                for (Future<List<Match>> future : futures) {
+                    try {
+                        // A search that started before close() must finish with the full result.
+                        checkEquals(expected, future.get(30, TimeUnit.SECONDS));
+                    } catch (ExecutionException e) {
+                        // A search that started after close() must be rejected cleanly.
+                        check(e.getCause() instanceof IllegalStateException, "unexpected " + e.getCause());
+                    }
+                }
+                expectThrows(IllegalStateException.class, () -> SchemSearch.search(simple, endstone));
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    /**
+     * Two searches, search(a, b) and search(b, a), each hold their first schematic while a.close()
+     * and b.close() run, then try to take their second. A read-write lock deadlocks here.
+     */
+    private static void swappedSearchesWithClose() throws Exception {
+        Schematic a = load("Random.schem");
+        Schematic b = load("Pattern.schem");
+        CountDownLatch holding = new CountDownLatch(2);
+        CountDownLatch closing = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        try {
+            List<Future<?>> futures = new ArrayList<>();
+            futures.add(pool.submit(() -> holdThenAcquire(a, b, holding, closing)));
+            futures.add(pool.submit(() -> holdThenAcquire(b, a, holding, closing)));
+            holding.await();
+            futures.add(pool.submit(a::close));
+            futures.add(pool.submit(b::close));
+            Thread.sleep(200); // let both close() calls start
+            closing.countDown();
+            for (Future<?> future : futures) {
+                future.get(10, TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private static Void holdThenAcquire(Schematic first, Schematic second, CountDownLatch holding,
+                                        CountDownLatch closing) throws InterruptedException {
+        first.acquire();
+        try {
+            holding.countDown();
+            closing.await();
+            second.acquire();
+            second.release();
+        } catch (IllegalStateException closed) {
+            // Expected: second was closed while first was held.
+        } finally {
+            first.release();
+        }
+        return null;
     }
 }

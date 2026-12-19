@@ -21,9 +21,12 @@ uninstall:
 JAVA_SRC := schemsearch-java/java/src
 JAVA_OUT := target/java
 
+.PHONY: java java-test
+
 java:
 	@echo "Building Java...";
 	cargo build --release --color=always -p schemsearch-java
+	rm -rf $(JAVA_OUT)/classes $(JAVA_OUT)/test-classes
 	javac --release 17 -Xlint:all -Werror -d $(JAVA_OUT)/classes $$(find $(JAVA_SRC)/main/java -name '*.java')
 	jar --create --file $(JAVA_OUT)/schemsearch.jar -C $(JAVA_OUT)/classes .
 

@@ -80,7 +80,7 @@ try (Schematic pattern = Schematic.load(Path.of("pattern.schem"));
     List<Match> matches = SchemSearch.search(schematic, pattern, SearchOptions.DEFAULT.withThreshold(0.95f));
 }
 ```
-`Schematic.fromBytes` parses a schematic held in memory. A loaded pattern can be shared by searches on several threads; `close()` frees the native memory once they finish. Unlike the CLI there is no match limit. On Java 22+ pass `--enable-native-access=ALL-UNNAMED` to silence the native access warning. Run the tests with `make java-test`.
+`Schematic.fromBytes` parses a schematic held in memory. A loaded pattern can be shared by searches on several threads; `close()` never blocks and frees the native memory once running searches finish. Like the CLI, `SearchOptions.DEFAULT` returns at most 50 matches; `withLimit(0)` removes the limit. On Java 24+ pass `--enable-native-access=ALL-UNNAMED` to silence the native access warning. The JVM binds a native library to one class loader, so reloading a plugin that loaded it fails with `UnsatisfiedLinkError`; restart the server instead. Run the tests with `make java-test`.
 
 ### Features: schemsearch-sql
 This feature is not enabled by default as it is a specific implementation for the SteamWar.de Minecraft server.

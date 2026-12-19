@@ -15,24 +15,25 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-
 package de.chaoscaot.schemsearch;
+
+import java.io.IOException;
 
 /** JNI entry points implemented in {@code schemsearch-java/src/lib.rs}. */
 final class Native {
     private Native() {
     }
 
-    static native long loadFile(String path);
+    static native long loadFile(String path) throws IOException;
 
-    static native long loadBytes(byte[] bytes);
+    static native long loadBytes(byte[] bytes) throws IOException;
 
     /** Returns {@code [width, height, length]}. */
     static native int[] dimensions(long handle);
 
     static native void free(long handle);
 
-    /** Returns matches flattened as {@code [x, y, z, percent, ...]}. */
+    /** Returns at most {@code limit} matches (0 = all), flattened as {@code [x, y, z, percent, ...]}. */
     static native float[] search(long schematic, long pattern, boolean ignoreBlockData,
-                                 boolean ignoreAir, boolean airAsAny, float threshold);
+                                 boolean ignoreAir, boolean airAsAny, float threshold, int limit);
 }

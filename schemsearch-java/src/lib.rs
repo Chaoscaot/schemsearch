@@ -18,8 +18,8 @@
 //! JNI bindings for `de.chaoscaot.schemsearch.Native`.
 //!
 //! Schematics live on the Rust heap. Java holds the pointer as a `long`
-//! handle. `Schematic.java` guards each handle with a read-write lock, so a
-//! handle is never freed while a search uses it.
+//! handle. `Schematic.java` counts the searches using each handle and frees it
+//! only after it is closed and the last search has finished.
 //!
 //! No panic or Rust error crosses the FFI boundary. Each entry point turns a
 //! failure into a pending Java exception and returns a dummy value.
@@ -29,11 +29,17 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
 use jni::objects::{JByteArray, JClass, JString};
-use jni::sys::{jboolean, jfloat, jfloatArray, jintArray, jlong, JNI_FALSE};
+use jni::sys::{jboolean, jfloat, jfloatArray, jint, jintArray, jlong, JNI_FALSE};
 use jni::JNIEnv;
 use schemsearch_files::SpongeSchematic;
-use schemsearch_lib::search::tuning::{search_tuned, Tuning};
+use schemsearch_lib::search::search_ref;
 use schemsearch_lib::SearchBehavior;
+
+// Java threads share handles, so the schematic must be safe to share.
+const _: fn() = || {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<SpongeSchematic>();
+};
 
 enum Error {
     Io(String),
@@ -153,17 +159,21 @@ pub extern "system" fn Java_de_chaoscaot_schemsearch_Native_dimensions<'local>(
 
 #[no_mangle]
 pub extern "system" fn Java_de_chaoscaot_schemsearch_Native_free<'local>(
-    _env: JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
 ) {
-    if handle != 0 {
-        // SAFETY: Schematic.java frees each handle once, under its write lock.
-        drop(unsafe { Box::from_raw(handle as *mut SpongeSchematic) });
-    }
+    guard(&mut env, (), |_| {
+        if handle != 0 {
+            // SAFETY: Schematic.java frees each handle once, after its last search.
+            drop(unsafe { Box::from_raw(handle as *mut SpongeSchematic) });
+        }
+        Ok(())
+    })
 }
 
-/// Returns matches flattened as `[x, y, z, percent, x, y, z, percent, ...]`.
+/// Returns at most `limit` matches (0 = all), flattened as
+/// `[x, y, z, percent, x, y, z, percent, ...]`.
 /// Coordinates are `u16`, so `f32` holds them exactly.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
@@ -176,9 +186,10 @@ pub extern "system" fn Java_de_chaoscaot_schemsearch_Native_search<'local>(
     ignore_air: jboolean,
     air_as_any: jboolean,
     threshold: jfloat,
+    limit: jint,
 ) -> jfloatArray {
     guard(&mut env, std::ptr::null_mut(), |env| {
-        // SAFETY: Schematic.java passes live handles while holding their locks.
+        // SAFETY: Schematic.java keeps both handles alive until this returns.
         let (schem, pattern) = unsafe { (schematic(schematic_handle)?, schematic(pattern_handle)?) };
         let behavior = SearchBehavior {
             ignore_block_data: ignore_block_data != JNI_FALSE,
@@ -189,17 +200,27 @@ pub extern "system" fn Java_de_chaoscaot_schemsearch_Native_search<'local>(
             threshold,
             invalid_nbt: false,
         };
-        // Same as schemsearch_lib::search, but borrows the schematic so the
-        // handle stays reusable.
-        let matches = search_tuned(schem, pattern, behavior, &Tuning::default());
-        let flat: Vec<f32> = matches
-            .iter()
-            .flat_map(|m| [m.x as f32, m.y as f32, m.z as f32, m.percent])
-            .collect();
-        let len = i32::try_from(flat.len())
-            .map_err(|_| Error::Argument(format!("too many matches: {}", matches.len())))?;
+        let mut matches = search_ref(schem, pattern, behavior);
+        if limit > 0 {
+            matches.truncate(limit as usize);
+        }
+        let len = matches
+            .len()
+            .checked_mul(4)
+            .and_then(|n| i32::try_from(n).ok())
+            .ok_or_else(|| {
+                Error::Argument(format!("{} matches do not fit in a Java array; set a limit", matches.len()))
+            })?;
         let array = env.new_float_array(len)?;
-        env.set_float_array_region(&array, 0, &flat)?;
+        // Copy in chunks so the result is never held twice in native memory.
+        let mut buf = [[0f32; 4]; 256];
+        for (i, chunk) in matches.chunks(buf.len()).enumerate() {
+            for (dst, m) in buf.iter_mut().zip(chunk) {
+                *dst = [m.x as f32, m.y as f32, m.z as f32, m.percent];
+            }
+            let start = (i * buf.len() * 4) as i32;
+            env.set_float_array_region(&array, start, buf[..chunk.len()].as_flattened())?;
+        }
         Ok(array.into_raw())
     })
 }

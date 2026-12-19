@@ -24,7 +24,16 @@ pub fn search(
     pattern_schem: &SpongeSchematic,
     search_behavior: SearchBehavior,
 ) -> Vec<Match> {
-    search_tuned(&schem, pattern_schem, search_behavior, &Tuning::default())
+    search_ref(&schem, pattern_schem, search_behavior)
+}
+
+/// Like [search], but borrows the schematic so callers can search it again.
+pub fn search_ref(
+    schem: &SpongeSchematic,
+    pattern_schem: &SpongeSchematic,
+    search_behavior: SearchBehavior,
+) -> Vec<Match> {
+    search_tuned(schem, pattern_schem, search_behavior, &Tuning::default())
 }
 
 #[derive(Clone, Copy)]
