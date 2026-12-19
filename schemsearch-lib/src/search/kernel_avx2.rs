@@ -5,16 +5,20 @@ use std::arch::x86_64::*;
 macro_rules! kernel {
     ($name:ident,$ty:ty,$n:literal,$set:ident,$cmp:ident,$sub:ident) => {
         #[target_feature(enable = "avx2")]
-        pub(super) unsafe fn $name<const EQ: bool>(p: &Plan<$ty>, t: &Tuning) -> Vec<Match> {
+        pub(super) unsafe fn $name<const EQ: bool>(
+            p: &Plan<$ty>,
+            t: &Tuning,
+            rows: std::ops::Range<usize>,
+        ) -> Vec<Match> {
             let check = t.check.max(1);
             let ones = $set(1);
-            drive(p, |base, offsets, targets, rem: &mut [$ty; $n]| {
+            drive(p, rows, |base, offsets, targets, rem: &mut [$ty; $n]| {
                 // SAFETY: rem is exactly 32 bytes, with no alignment requirement.
                 let mut v = unsafe { _mm256_loadu_si256(rem.as_ptr().cast()) };
                 let update = |v, o: usize, c: $ty| {
                     let i = base + o;
                     // SAFETY: base is a valid origin, o is inside the
-                    // pattern, and encode appends 32 extra elements.
+                    // pattern, and encode appends at least 32 extra elements.
                     debug_assert!(i + $n <= p.data.len());
                     let data = unsafe { _mm256_loadu_si256(p.data.as_ptr().add(i).cast()) };
                     let equal = $cmp(data, $set(c as _));
@@ -53,14 +57,14 @@ macro_rules! kernel {
                 unsafe { _mm256_storeu_si256(rem.as_mut_ptr().cast(), v) };
                 let live = !_mm256_movemask_epi8($cmp(v, _mm256_setzero_si256())) as u32;
                 if $n == 32 {
-                    live
+                    u64::from(live)
                 } else {
                     // movemask produces two bits per word. Compress to one.
                     let mut m = live & 0x55555555;
                     m = (m | (m >> 1)) & 0x33333333;
                     m = (m | (m >> 2)) & 0x0f0f0f0f;
                     m = (m | (m >> 4)) & 0x00ff00ff;
-                    (m | (m >> 8)) & 0xffff
+                    u64::from((m | (m >> 8)) & 0xffff)
                 }
             })
         }

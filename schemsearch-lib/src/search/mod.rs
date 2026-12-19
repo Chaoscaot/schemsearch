@@ -2,6 +2,8 @@ mod boxsum;
 mod kernel;
 #[cfg(target_arch = "x86_64")]
 mod kernel_avx2;
+#[cfg(target_arch = "x86_64")]
+mod kernel_avx512;
 mod plan;
 mod prepare;
 mod reference;

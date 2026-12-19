@@ -1,6 +1,7 @@
 use super::{
     boxsum,
     kernel::Code,
+    prepare::PAD,
     tuning::{Filter, Order, Tuning},
     Grid,
 };
@@ -79,7 +80,7 @@ pub(super) fn execute<C: Code>(
         limit: limit.min(probes + 1) as u32,
         candidates: None,
     };
-    if data.len() - 32 < g.s.volume() {
+    if data.len() - PAD < g.s.volume() {
         return plan.truncated(eq);
     }
     if t.box_sum

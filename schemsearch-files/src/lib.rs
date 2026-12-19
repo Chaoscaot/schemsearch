@@ -15,6 +15,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+mod buffered;
+
 use nbt::{CompoundTag, Tag};
 use std::collections::hash_map::HashMap;
 use std::io::Read;
@@ -96,8 +98,7 @@ impl SpongeSchematic {
         if raw.len() > max_raw {
             return None;
         }
-        let tag = nbt::decode::read_compound_tag(&mut raw.as_slice()).ok()?;
-        Self::from_tag(tag).ok()
+        buffered::decode(&raw)
     }
 
     fn streaming(mut bytes: &[u8]) -> Result<Self, String> {
@@ -282,14 +283,21 @@ fn read_blocks(blockdata: &Vec<i8>) -> Vec<i32> {
 
 #[inline]
 pub fn read_varint_array(read: &Vec<i8>) -> Vec<i32> {
-    let mut data = Vec::with_capacity(read.len());
-    let mut rest = read.as_slice();
+    decode_varints(read, false).expect("VarInt too big")
+}
+
+// Share the widening loop between borrowed unsigned bytes and the public
+// signed-byte API. Streaming historically ignores a partial final ID.
+fn decode_varints<T: Copy + Into<i32>>(mut rest: &[T], strict: bool) -> Option<Vec<i32>> {
+    let mut data = Vec::with_capacity(rest.len());
     while !rest.is_empty() {
         // Most runs (especially air) consist entirely of one-byte IDs.
         // Widen a whole run at once, always starting at a varint boundary.
         if let Some(chunk) = rest.first_chunk::<16>() {
-            if u128::from_ne_bytes(chunk.map(|v| v as u8)) & u128::from_ne_bytes([0x80; 16]) == 0 {
-                data.extend(chunk.iter().map(|&v| i32::from(v)));
+            if u128::from_ne_bytes(chunk.map(|v| v.into() as u8)) & u128::from_ne_bytes([0x80; 16])
+                == 0
+            {
+                data.extend(chunk.iter().map(|&v| v.into()));
                 rest = &rest[16..];
                 continue;
             }
@@ -297,20 +305,21 @@ pub fn read_varint_array(read: &Vec<i8>) -> Vec<i32> {
         let mut value = 0;
         for shift in (0..=28).step_by(7) {
             let Some((&byte, tail)) = rest.split_first() else {
-                return data; // Ignore an incomplete final varint.
+                return (!strict).then_some(data);
             };
             rest = tail;
+            let byte = byte.into() as u8;
             value |= i32::from(byte & 0x7f) << shift;
-            if byte >= 0 {
+            if byte < 128 {
                 data.push(value);
                 break;
             }
             if shift == 28 {
-                panic!("VarInt too big");
+                return None;
             }
         }
     }
-    data
+    Some(data)
 }
 
 #[cfg(test)]
@@ -363,33 +372,152 @@ mod tests {
     fn buffered_matches_streaming() {
         for path in fixtures() {
             let bytes = fs::read(path).unwrap();
-            let a = SpongeSchematic::buffered_with_limit(&bytes, SpongeSchematic::MAX_BUFFERED_RAW).unwrap();
-            let b = SpongeSchematic::streaming(&bytes).unwrap();
-            assert_eq!(a.data_version, b.data_version);
-            let encode = |tag: &CompoundTag| {
-                let mut buf = Vec::new();
-                nbt::encode::write_compound_tag(&mut buf, tag).unwrap();
-                buf
-            };
-            assert_eq!(encode(&a.metadata), encode(&b.metadata));
-            assert_eq!((a.width, a.height, a.length), (b.width, b.height, b.length));
-            assert_eq!(a.offset, b.offset);
-            assert_eq!(a.palette_max, b.palette_max);
-            assert_eq!(a.palette, b.palette);
-            assert_eq!(a.block_data, b.block_data);
-            let blocks = |s: SpongeSchematic| {
-                s.block_entities
-                    .into_iter()
-                    .map(|e| (e.id, e.pos))
-                    .collect::<Vec<_>>()
-            };
-            let entities = |s: &SpongeSchematic| {
-                s.entities
-                    .as_ref()
-                    .map(|v| v.iter().map(|e| (e.id.clone(), e.pos)).collect::<Vec<_>>())
-            };
-            assert_eq!(entities(&a), entities(&b));
-            assert_eq!(blocks(a), blocks(b));
+            assert_buffered(&bytes);
+        }
+    }
+
+    fn assert_buffered(bytes: &[u8]) {
+        let a =
+            SpongeSchematic::buffered_with_limit(bytes, SpongeSchematic::MAX_BUFFERED_RAW).unwrap();
+        let b = SpongeSchematic::streaming(bytes).unwrap();
+        assert_eq!(a.data_version, b.data_version);
+        let encode = |tag: &CompoundTag| {
+            let mut buf = Vec::new();
+            nbt::encode::write_compound_tag(&mut buf, tag).unwrap();
+            buf
+        };
+        assert_eq!(encode(&a.metadata), encode(&b.metadata));
+        assert_eq!((a.width, a.height, a.length), (b.width, b.height, b.length));
+        assert_eq!(a.offset, b.offset);
+        assert_eq!(a.palette_max, b.palette_max);
+        assert_eq!(a.palette, b.palette);
+        assert_eq!(a.block_data, b.block_data);
+        let blocks = |s: SpongeSchematic| {
+            s.block_entities
+                .into_iter()
+                .map(|e| (e.id, e.pos))
+                .collect::<Vec<_>>()
+        };
+        let entities = |s: &SpongeSchematic| {
+            s.entities
+                .as_ref()
+                .map(|v| v.iter().map(|e| (e.id.clone(), e.pos)).collect::<Vec<_>>())
+        };
+        assert_eq!(entities(&a), entities(&b));
+        assert_eq!(blocks(a), blocks(b));
+    }
+
+    fn sample(version: i32) -> CompoundTag {
+        let mut nested = CompoundTag::new();
+        nested.insert("longs", Tag::LongArray(vec![1, -2]));
+        nested.insert("BlockData", Tag::ByteArray(vec![99]));
+        let mut entity = CompoundTag::new();
+        entity.insert_str("Id", "minecraft:chest");
+        entity.insert_compound_tag_vec("unrelated", [nested.clone()]);
+        entity.insert("Pos", Tag::IntArray(vec![1, 0, 0]));
+        let mut palette = CompoundTag::new();
+        palette.insert("minecraft:air", 0i32);
+        palette.insert("minecraft:chest", 128i32);
+        let mut blocks = CompoundTag::new();
+        blocks.insert_compound_tag("Palette", palette);
+        blocks.insert(
+            if version == 3 { "Data" } else { "BlockData" },
+            Tag::ByteArray(vec![0, -128, 1]),
+        );
+        blocks.insert_compound_tag_vec(
+            if version == 1 {
+                "TileEntities"
+            } else {
+                "BlockEntities"
+            },
+            [entity],
+        );
+        let mut s = if version == 3 {
+            let mut s = CompoundTag::new();
+            s.insert_compound_tag("Blocks", blocks);
+            s
+        } else {
+            blocks.insert("PaletteMax", 132i32);
+            blocks
+        };
+        s.insert("Width", 2i16);
+        s.insert("Length", 1i16);
+        s.insert("Height", 1i16);
+        s.insert("Offset", Tag::IntArray(vec![-5, 6, 8]));
+        s.insert("DataVersion", 1234i32);
+        s.insert_compound_tag("Metadata", nested.clone());
+        s.insert_compound_tag_vec("Entities", [nested]);
+        if version == 3 {
+            let mut root = CompoundTag::new();
+            root.insert("Version", version);
+            root.insert_compound_tag("Schematic", s);
+            root
+        } else {
+            s
+        }
+    }
+
+    fn gzip(tag: &CompoundTag) -> Vec<u8> {
+        let mut bytes = vec![];
+        nbt::encode::write_gzip_compound_tag(&mut bytes, tag).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn buffered_versions_and_nested_tags() {
+        for version in 1..=3 {
+            let mut tag = sample(version);
+            assert_buffered(&gzip(&tag));
+            tag.insert("Version", version);
+            assert_buffered(&gzip(&tag));
+        }
+        // Inferred v3: root `Blocks` key with no `Version` key.
+        let v3 = sample(3);
+        let mut inferred_v3 = CompoundTag::new();
+        inferred_v3.insert_compound_tag("Blocks", CompoundTag::new());
+        inferred_v3.insert_compound_tag(
+            "Schematic",
+            v3.get_compound_tag("Schematic").unwrap().clone(),
+        );
+        assert_buffered(&gzip(&inferred_v3));
+    }
+
+    #[test]
+    fn buffered_malformed_and_deep_fallback() {
+        let mut deep = CompoundTag::new();
+        for _ in 0..65 {
+            let mut parent = CompoundTag::new();
+            parent.insert_compound_tag("inner", deep);
+            deep = parent;
+        }
+        let mut tag = sample(2);
+        tag.insert_compound_tag("extra", deep);
+        let mut partial = sample(1);
+        partial.insert("BlockData", Tag::ByteArray(vec![1, -128]));
+        for bytes in [gzip(&tag), gzip(&partial)] {
+            assert!(SpongeSchematic::buffered_with_limit(&bytes, 65536).is_none());
+            let actual = SpongeSchematic::load_bytes(&bytes).unwrap();
+            let expected = SpongeSchematic::streaming(&bytes).unwrap();
+            assert_eq!(actual.block_data, expected.block_data);
+        }
+        use std::io::Write;
+        let mut raw = vec![];
+        nbt::encode::write_compound_tag(&mut raw, &sample(2)).unwrap();
+        raw.pop(); // replace the compound end with a malformed tag
+        for suffix in [
+            &[13, 0, 0][..],
+            &[7, 0, 0, 127, 255, 255, 255],
+            &[9, 0, 0, 10, 0, 0, 0, 1],
+        ] {
+            let mut encoder = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+            encoder.write_all(&raw).unwrap();
+            encoder.write_all(suffix).unwrap();
+            let bytes = encoder.finish().unwrap();
+            assert!(SpongeSchematic::buffered_with_limit(&bytes, 65536).is_none());
+            assert_eq!(
+                SpongeSchematic::load_bytes(&bytes).unwrap_err(),
+                SpongeSchematic::streaming(&bytes).unwrap_err()
+            );
         }
     }
 

@@ -20,9 +20,18 @@ fn same(a: &[Match], b: &[Match]) {
         assert_eq!(bits(x), bits(y))
     }
 }
+fn backends() -> impl Iterator<Item = Backend> {
+    let mut backends = vec![Backend::Auto, Backend::Portable];
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512bw") {
+        backends.push(Backend::Avx512);
+    }
+    backends.into_iter()
+}
+
 fn compare(s: &SpongeSchematic, p: &SpongeSchematic, b: SearchBehavior) {
     let expected = search_reference(s.clone(), p, b);
-    for backend in [Backend::Auto, Backend::Portable] {
+    for backend in backends() {
         let t = Tuning {
             backend,
             ..Tuning::default()
@@ -277,7 +286,7 @@ fn wide_palettes_and_limits() {
 
 fn kernel_cases<C: Code, const EQ: bool>() {
     let mut rng = Rng(11);
-    for valid in 1..=32 {
+    for valid in 1..=64 {
         for len in [310, 70000] {
             let shape = Shape {
                 w: len + valid - 1,
@@ -291,7 +300,7 @@ fn kernel_cases<C: Code, const EQ: bool>() {
                 skip: 0,
                 blocks: len as f32,
             };
-            let data: Vec<_> = (0..shape.w + 32)
+            let data: Vec<_> = (0..shape.w + prepare::PAD)
                 .map(|_| C::from_code(rng.pick(3) as u32))
                 .collect();
             let targets: Vec<_> = (0..len).map(|_| C::from_code(rng.pick(3) as u32)).collect();
@@ -322,7 +331,7 @@ fn kernel_cases<C: Code, const EQ: bool>() {
                         g.emit(&mut expected, x, 0, 0, n as i32)
                     }
                 }
-                for backend in [Backend::Auto, Backend::Portable] {
+                for backend in backends() {
                     same(
                         &expected,
                         &C::run::<EQ>(
@@ -372,5 +381,50 @@ fn tuning_invariance() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn parallel_tuning_invariance() {
+    // Enough work to cross the row threshold. Many survivors span y/z
+    // boundaries and the last partial vector.
+    let mut s = schematic(109, 31, 31, 2);
+    let mut p = schematic(8, 8, 8, 2);
+    p.block_data[0] = 1;
+    for id in s.block_data.iter_mut().step_by(7) {
+        *id = 1;
+    }
+    let b = behavior(0, 0.5);
+    let expected = search_reference(s.clone(), &p, b);
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(3)
+        .build()
+        .unwrap()
+        .install(|| {
+            for parallel in [false, true] {
+                same(
+                    &expected,
+                    &search_tuned(
+                        &s,
+                        &p,
+                        b,
+                        &Tuning {
+                            parallel,
+                            ..Tuning::default()
+                        },
+                    ),
+                );
+            }
+        });
+}
+
+#[test]
+fn dense_fallback() {
+    for id in [-1, 55, 65536] {
+        let mut s = schematic(1027, 1, 1, 2);
+        let p = schematic(2, 1, 1, 2);
+        *s.palette.get_mut("x").unwrap() = id;
+        s.block_data[1026] = id;
+        compare(&s, &p, behavior(0, 0.5));
     }
 }

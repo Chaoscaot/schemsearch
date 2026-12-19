@@ -3,6 +3,9 @@ use crate::{normalize_data, pattern_mapper::create_reverse_palette, Match, Searc
 use schemsearch_files::SpongeSchematic;
 use std::collections::HashMap;
 
+// All compact buffers have room for a full unaligned AVX-512 tail load.
+pub(super) const PAD: usize = 64;
+
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 enum Key<'a> {
     Raw(i32),
@@ -95,9 +98,13 @@ pub(super) fn search(
         }
     };
 
+    let encode_bytes = || {
+        encode_dense(&s.block_data, volume, never, &dense)
+            .or_else(|| encode::<u8>(&s.block_data, volume, never, lookup))
+    };
     macro_rules! compact {
-        ($ty:ty) => {{
-            let Some((codes, hist)) = encode::<$ty>(&s.block_data, volume, never, lookup) else {
+        ($encoded:expr) => {{
+            let Some((codes, hist)) = $encoded else {
                 return vec![];
             };
             if b.ignore_block_data {
@@ -114,10 +121,52 @@ pub(super) fn search(
         }};
     }
     match never {
-        0..=255 => compact!(u8),
-        256..=65535 => compact!(u16),
-        _ => compact!(u32),
+        0..=255 => compact!(encode_bytes()),
+        256..=65535 => compact!(encode::<u16>(&s.block_data, volume, never, lookup)),
+        _ => compact!(encode::<u32>(&s.block_data, volume, never, lookup)),
     }
+}
+
+// The common case fits in bytes. Eight separate histograms break the
+// dependency chain on long air runs. A missed lookup retries the generic
+// path, including its validation of stripped IDs and trailing voxels.
+fn encode_dense(
+    data: &[i32],
+    volume: usize,
+    never: usize,
+    dense: &[u32],
+) -> Option<(Vec<u8>, Vec<usize>)> {
+    if data.len() != volume || volume > u32::MAX as usize || volume < 1024 {
+        return None;
+    }
+    debug_assert!(never <= u8::MAX as usize);
+    let lut: Vec<u8> = dense.iter().map(|&code| code as u8).collect();
+    let mut counts = [[0u32; 256]; 8];
+    let mut codes = Vec::new();
+    codes.try_reserve_exact(volume.checked_add(PAD)?).ok()?;
+    let (chunks, tail) = data.as_chunks::<8>();
+    for chunk in chunks {
+        let mut block = [0; 8];
+        for i in 0..8 {
+            let code = *lut.get(chunk[i] as usize)?;
+            counts[i][code as usize] += 1;
+            block[i] = code;
+        }
+        codes.extend_from_slice(&block);
+    }
+    for &id in tail {
+        let code = *lut.get(id as usize)?;
+        counts[0][code as usize] += 1;
+        codes.push(code);
+    }
+    codes.resize(volume + PAD, 0);
+    let mut hist = vec![0; never + 1];
+    for row in &counts {
+        for (sum, &count) in hist.iter_mut().zip(row) {
+            *sum += count as usize;
+        }
+    }
+    Some((codes, hist))
 }
 
 fn encode<C: Code>(
@@ -130,7 +179,7 @@ fn encode<C: Code>(
     let mut counts = vec![[0usize; 4]; never + 1];
     let len = volume.min(data.len());
     let mut codes = Vec::new();
-    codes.try_reserve_exact(len.checked_add(32)?).ok()?;
+    codes.try_reserve_exact(len.checked_add(PAD)?).ok()?;
     codes.extend(data[..len].iter().enumerate().map(|(i, &id)| {
         let code = lookup(id);
         counts[code as usize][i % 4] += 1;
@@ -140,6 +189,6 @@ fn encode<C: Code>(
         counts[lookup(id) as usize][0] += 1
     }
     // A truncated input uses a checked scalar loop for the missing part.
-    codes.resize(len + 32, C::default());
+    codes.resize(len + PAD, C::default());
     Some((codes, counts.into_iter().map(|v| v.iter().sum()).collect()))
 }

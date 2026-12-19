@@ -3,8 +3,10 @@ use super::{
     tuning::{Backend, Tuning},
 };
 use crate::Match;
+use rayon::prelude::*;
+use std::ops::Range;
 
-pub(super) trait Code: Copy + Default + Eq {
+pub(super) trait Code: Sync + Copy + Default + Eq {
     const MAX: u32;
     fn from_code(n: u32) -> Self;
     fn index(self) -> usize;
@@ -30,16 +32,28 @@ macro_rules! code {
 
             fn run<const EQ: bool>(p: &Plan<Self>, t: &Tuning) -> Vec<Match> {
                 if t.backend == Backend::Scalar {
-                    return portable::<Self, 1, EQ>(p, t);
+                    return scan(p, t, portable::<Self, 1, EQ>);
                 }
                 $(
                     #[cfg(target_arch = "x86_64")]
+                    if matches!(t.backend, Backend::Auto | Backend::Avx512)
+                        && is_x86_feature_detected!("avx512f")
+                        && is_x86_feature_detected!("avx512bw")
+                    {
+                        // SAFETY: both features checked before dispatch.
+                        return scan(p, t, |p, t, rows| unsafe {
+                            super::kernel_avx512::$avx::<EQ>(p, t, rows)
+                        });
+                    }
+                    #[cfg(target_arch = "x86_64")]
                     if t.backend == Backend::Auto && is_x86_feature_detected!("avx2") {
                         // SAFETY: feature checked once for the whole scan.
-                        return unsafe { super::kernel_avx2::$avx::<EQ>(p, t) };
+                        return scan(p, t, |p, t, rows| unsafe {
+                            super::kernel_avx2::$avx::<EQ>(p, t, rows)
+                        });
                     }
                 )?
-                portable::<Self, $lanes, EQ>(p, t)
+                scan(p, t, portable::<Self, $lanes, EQ>)
             }
         }
     };
@@ -48,17 +62,64 @@ code!(u8, 32, bytes);
 code!(u16, 16, words);
 code!(u32, 8);
 
+// A few million probes barely amortize scheduling on the fixture scans.
+// Keep small searches off Rayon entirely, including pool initialization.
+const PARALLEL_WORK: usize = 12_000_000;
+
+// Cap in-flight parallel batch origins so dense-match scans do not double peak memory.
+const PARALLEL_BATCH_ORIGINS: usize = 524_288;
+
+fn scan<C: Code>(
+    p: &Plan<C>,
+    t: &Tuning,
+    kernel: impl Fn(&Plan<C>, &Tuning, Range<usize>) -> Vec<Match> + Sync,
+) -> Vec<Match> {
+    let origins = p.grid.origins;
+    let rows = origins.h * origins.l;
+    let work = origins.volume().saturating_mul(p.limit as usize);
+    if !t.parallel || rows < 2 || work < PARALLEL_WORK {
+        return kernel(p, t, 0..rows);
+    }
+    let threads = rayon::current_num_threads();
+    if threads == 1 {
+        return kernel(p, t, 0..rows);
+    }
+
+    // Indexed collection preserves row order even when other schematics
+    // share the pool. Bound each batch so chunk vectors drop before peak growth.
+    let batch_rows = (PARALLEL_BATCH_ORIGINS / origins.w.max(1))
+        .max(1)
+        .min(rows);
+    let mut out = Vec::new();
+    for batch_start in (0..rows).step_by(batch_rows) {
+        let batch_end = (batch_start + batch_rows).min(rows);
+        let chunk = (batch_end - batch_start).div_ceil(threads * 2);
+        let parts: Vec<_> = (batch_start..batch_end)
+            .into_par_iter()
+            .step_by(chunk)
+            .map(|start| kernel(p, t, start..(start + chunk).min(batch_end)))
+            .collect();
+        for part in parts {
+            out.extend(part);
+        }
+    }
+    out
+}
+
 // Run stages of at most MAX-1 probes. A wide counter clamped to MAX
 // therefore cannot saturate. For a smaller counter saturation means the
 // lane really is dead. Every surviving lane retains its exact count.
 #[inline(always)]
 pub(super) fn drive<C: Code, const N: usize>(
     p: &Plan<C>,
-    mut stage: impl FnMut(usize, &[usize], &[C], &mut [C; N]) -> u32,
+    rows: Range<usize>,
+    mut stage: impl FnMut(usize, &[usize], &[C], &mut [C; N]) -> u64,
 ) -> Vec<Match> {
     let mut out = Vec::with_capacity(4);
     let g = p.grid;
-    for (y, z, row) in g.rows() {
+    for index in rows {
+        let (y, z) = (index / g.origins.l, index % g.origins.l);
+        let row = g.s.index(0, y, z);
         for x in (0..g.origins.w).step_by(N) {
             let base = row + x;
             let valid = N.min(g.origins.w - x);
@@ -115,9 +176,13 @@ pub(super) fn drive<C: Code, const N: usize>(
     out
 }
 
-fn portable<C: Code, const N: usize, const EQ: bool>(p: &Plan<C>, t: &Tuning) -> Vec<Match> {
+fn portable<C: Code, const N: usize, const EQ: bool>(
+    p: &Plan<C>,
+    t: &Tuning,
+    rows: Range<usize>,
+) -> Vec<Match> {
     let check = t.check.max(1);
-    drive(p, |base, offsets, targets, rem: &mut [C; N]| {
+    drive(p, rows, |base, offsets, targets, rem: &mut [C; N]| {
         for (os, cs) in offsets.chunks(check).zip(targets.chunks(check)) {
             for (&o, &c) in os.iter().zip(cs) {
                 let voxels: &[C; N] = p.data[base + o..base + o + N].try_into().unwrap();
@@ -131,7 +196,7 @@ fn portable<C: Code, const N: usize, const EQ: bool>(p: &Plan<C>, t: &Tuning) ->
         }
         let mut mask = 0;
         for (i, r) in rem.iter().enumerate() {
-            mask |= u32::from(r.index() != 0) << i
+            mask |= u64::from(r.index() != 0) << i
         }
         mask
     })

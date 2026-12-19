@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 pub enum Backend {
     Scalar,
     Portable,
+    Avx512,
     Auto,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,6 +28,7 @@ pub enum Filter {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Tuning {
+    pub parallel: bool,
     pub backend: Backend,
     pub bounds: bool,
     pub order: Order,
@@ -37,6 +39,7 @@ pub struct Tuning {
 impl Default for Tuning {
     fn default() -> Self {
         Self {
+            parallel: true,
             backend: Backend::Auto,
             bounds: true,
             order: Order::Rare,
@@ -136,6 +139,13 @@ pub fn variants() -> Vec<(&'static str, Tuning)> {
             },
         ),
         ("V6", v6),
+        (
+            "V6/serial",
+            Tuning {
+                parallel: false,
+                ..v6
+            },
+        ),
         ("V7/c1", Tuning { check: 1, ..v6 }),
         ("V7/c2", Tuning { check: 2, ..v6 }),
         ("V7/c8", Tuning { check: 8, ..v6 }),
