@@ -1,5 +1,4 @@
-use super::{kernel::drive, plan::Plan, tuning::Tuning};
-use crate::Match;
+use super::{kernel::drive, plan::Plan, tuning::Tuning, Hit};
 use std::arch::x86_64::*;
 
 macro_rules! kernel {
@@ -9,7 +8,7 @@ macro_rules! kernel {
             p: &Plan<$ty>,
             t: &Tuning,
             rows: std::ops::Range<usize>,
-        ) -> Vec<Match> {
+        ) -> Vec<Hit> {
             let check = t.check.max(1);
             let ones = $set(1);
             drive(p, rows, |base, offsets, targets, rem: &mut [$ty; $n]| {

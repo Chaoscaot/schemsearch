@@ -8,8 +8,8 @@
 |---------------------------|--------|
 | Block search              | ✅      |
 | Block data less search    | ✅      |
-| Tile entities data search | ❌      |
-| Entities search           | ❌      |
+| Tile entities data search | ✅      |
+| Entities search           | ✅      |
 
 ---
 
@@ -54,8 +54,8 @@ schemsearch-cli --help
 A list of features that are planned to be implemented in the future. In order of priority.
 
 - [ ] Use AVX2 for faster search
-- [ ] Tile entities data search
-- [ ] Entities search
+- [x] Tile entities data search
+- [x] Entities search
 - [ ] McEdit Schematic support
 
 ---
@@ -80,7 +80,7 @@ try (Schematic pattern = Schematic.load(Path.of("pattern.schem"));
     List<Match> matches = SchemSearch.search(schematic, pattern, SearchOptions.DEFAULT.withThreshold(0.95f));
 }
 ```
-`Schematic.fromBytes` parses a schematic held in memory. A loaded pattern can be shared by searches on several threads; `close()` never blocks and frees the native memory once running searches finish. Like the CLI, `SearchOptions.DEFAULT` returns at most 50 matches; `withLimit(0)` removes the limit. On Java 24+ pass `--enable-native-access=ALL-UNNAMED` to silence the native access warning. The JVM binds a native library to one class loader, so reloading a plugin that loaded it fails with `UnsatisfiedLinkError`; restart the server instead. Run the tests with `make java-test`.
+`Schematic.fromBytes` parses a schematic held in memory. A loaded pattern can be shared by searches on several threads; `close()` never blocks and frees the native memory once running searches finish. Like the CLI, `SearchOptions.DEFAULT` compares block states, block entity data, and entities and returns at most 50 matches; `withIgnoreBlockEntities(true)` and `withIgnoreEntities(true)` opt out, and `withLimit(0)` removes the limit. On Java 24+ pass `--enable-native-access=ALL-UNNAMED` to silence the native access warning. The JVM binds a native library to one class loader, so reloading a plugin that loaded it fails with `UnsatisfiedLinkError`; restart the server instead. Run the tests with `make java-test`.
 
 ### Features: schemsearch-sql
 This feature is not enabled by default as it is a specific implementation for the SteamWar.de Minecraft server.

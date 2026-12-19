@@ -64,8 +64,9 @@ public final class SchemSearch {
         try {
             long p = pattern.acquire();
             try {
-                flat = Native.search(s, p, options.ignoreBlockData(), options.ignoreAir(),
-                        options.airAsAny(), options.threshold(), options.limit());
+                flat = Native.searchV2(s, p, options.ignoreBlockData(), options.ignoreBlockEntities(),
+                        options.ignoreAir(), options.airAsAny(), options.ignoreEntities(),
+                        options.threshold(), options.limit());
             } finally {
                 pattern.release();
             }

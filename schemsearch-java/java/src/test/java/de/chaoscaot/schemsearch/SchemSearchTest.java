@@ -155,6 +155,55 @@ public final class SchemSearchTest {
             checkEquals(234, SchemSearch.search(castle, endstone, ALL.withIgnoreAir(true)).size());
             checkEquals(660, SchemSearch.search(castle, endstone, ALL.withAirAsAny(true)).size());
         }
+        // ignoreBlockEntities: GreyFly has 2 signs missing GlowingText:0 (1073/1078 vs 1075/1078).
+        try (Schematic greyfly = load("warships/GreyFly-by-Bosslar.schem");
+             Schematic castle = load("gray_castle_complex.schem")) {
+            SearchOptions tight = ALL.withThreshold(0.996f);
+            checkEquals(0, SchemSearch.search(greyfly, castle, tight).size());
+            checkEquals(1, SchemSearch.search(greyfly, castle, tight.withIgnoreBlockEntities(true)).size());
+        }
+        // ignoreEntities: synthetic 1x1x1 schematics differing only by an entity.
+        try (Schematic withEntity = Schematic.fromBytes(minimalV2WithEntity(true));
+             Schematic withoutEntity = Schematic.fromBytes(minimalV2WithEntity(false))) {
+            checkEquals(0, SchemSearch.search(withoutEntity, withEntity, ALL).size());
+            checkEquals(1, SchemSearch.search(withoutEntity, withEntity, ALL.withIgnoreEntities(true)).size());
+            checkEquals(1, SchemSearch.search(withEntity, withEntity, ALL).size());
+        }
+        // 5-argument backwards-compatible constructor keeps CLI defaults.
+        checkEquals(SearchOptions.DEFAULT, new SearchOptions(false, false, false, 0.9f, 50));
+    }
+
+    private static byte[] minimalV2WithEntity(boolean includeEntity) throws IOException {
+        ByteArrayOutputStream nbt = new ByteArrayOutputStream();
+        java.io.DataOutputStream out = new java.io.DataOutputStream(nbt);
+        out.writeByte(10); // TAG_Compound root
+        out.writeUTF("");
+        out.writeByte(3); out.writeUTF("Version"); out.writeInt(2);
+        out.writeByte(3); out.writeUTF("DataVersion"); out.writeInt(2586);
+        out.writeByte(2); out.writeUTF("Width"); out.writeShort(1);
+        out.writeByte(2); out.writeUTF("Height"); out.writeShort(1);
+        out.writeByte(2); out.writeUTF("Length"); out.writeShort(1);
+        out.writeByte(11); out.writeUTF("Offset"); out.writeInt(3); out.writeInt(0); out.writeInt(0); out.writeInt(0);
+        out.writeByte(3); out.writeUTF("PaletteMax"); out.writeInt(1);
+        out.writeByte(10); out.writeUTF("Palette");
+        out.writeByte(3); out.writeUTF("minecraft:stone"); out.writeInt(0);
+        out.writeByte(0); // end Palette
+        out.writeByte(7); out.writeUTF("BlockData"); out.writeInt(1); out.writeByte(0);
+        if (includeEntity) {
+            out.writeByte(9); out.writeUTF("Entities");
+            out.writeByte(10); out.writeInt(1); // list of 1 compound
+            out.writeByte(8); out.writeUTF("Id"); out.writeUTF("minecraft:armor_stand");
+            out.writeByte(9); out.writeUTF("Pos"); out.writeByte(6); out.writeInt(3);
+            out.writeDouble(0.5); out.writeDouble(0.0); out.writeDouble(0.5);
+            out.writeByte(0); // end entity compound
+        }
+        out.writeByte(0); // end root
+        out.flush();
+        ByteArrayOutputStream gz = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(gz)) {
+            gzip.write(nbt.toByteArray());
+        }
+        return gz.toByteArray();
     }
 
     private static void fromBytesEqualsLoad() throws IOException {

@@ -1,8 +1,8 @@
 use super::{
     plan::Plan,
     tuning::{Backend, Tuning},
+    Hit,
 };
-use crate::Match;
 use rayon::prelude::*;
 use std::ops::Range;
 
@@ -11,7 +11,7 @@ pub(super) trait Code: Sync + Copy + Default + Eq {
     fn from_code(n: u32) -> Self;
     fn index(self) -> usize;
     fn decrement(self, hit: bool) -> Self;
-    fn run<const EQ: bool>(p: &Plan<Self>, t: &Tuning) -> Vec<Match>;
+    fn run<const EQ: bool>(p: &Plan<Self>, t: &Tuning) -> Vec<Hit>;
 }
 macro_rules! code {
     ($ty:ty, $lanes:literal $(, $avx:ident)?) => {
@@ -30,7 +30,7 @@ macro_rules! code {
                 self.saturating_sub(hit as Self)
             }
 
-            fn run<const EQ: bool>(p: &Plan<Self>, t: &Tuning) -> Vec<Match> {
+            fn run<const EQ: bool>(p: &Plan<Self>, t: &Tuning) -> Vec<Hit> {
                 if t.backend == Backend::Scalar {
                     return scan(p, t, portable::<Self, 1, EQ>);
                 }
@@ -72,8 +72,8 @@ const PARALLEL_BATCH_ORIGINS: usize = 524_288;
 fn scan<C: Code>(
     p: &Plan<C>,
     t: &Tuning,
-    kernel: impl Fn(&Plan<C>, &Tuning, Range<usize>) -> Vec<Match> + Sync,
-) -> Vec<Match> {
+    kernel: impl Fn(&Plan<C>, &Tuning, Range<usize>) -> Vec<Hit> + Sync,
+) -> Vec<Hit> {
     let origins = p.grid.origins;
     let rows = origins.h * origins.l;
     let work = origins.volume().saturating_mul(p.limit as usize);
@@ -114,7 +114,7 @@ pub(super) fn drive<C: Code, const N: usize>(
     p: &Plan<C>,
     rows: Range<usize>,
     mut stage: impl FnMut(usize, &[usize], &[C], &mut [C; N]) -> u64,
-) -> Vec<Match> {
+) -> Vec<Hit> {
     let mut out = Vec::with_capacity(4);
     let g = p.grid;
     for index in rows {
@@ -180,7 +180,7 @@ fn portable<C: Code, const N: usize, const EQ: bool>(
     p: &Plan<C>,
     t: &Tuning,
     rows: Range<usize>,
-) -> Vec<Match> {
+) -> Vec<Hit> {
     let check = t.check.max(1);
     drive(p, rows, |base, offsets, targets, rem: &mut [C; N]| {
         for (os, cs) in offsets.chunks(check).zip(targets.chunks(check)) {

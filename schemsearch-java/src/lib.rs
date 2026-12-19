@@ -160,9 +160,8 @@ pub extern "system" fn Java_de_chaoscaot_schemsearch_Native_free<'local>(
     })
 }
 
-/// Returns at most `limit` matches (0 = all), flattened as
-/// `[x, y, z, percent, x, y, z, percent, ...]`.
-/// Coordinates are `u16`, so `f32` holds them exactly.
+/// Legacy 7-argument JNI entry point kept for ABI compatibility with older JARs.
+/// Uses the previous block-only defaults (`ignore_block_entities = true`, `ignore_entities = true`).
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_de_chaoscaot_schemsearch_Native_search<'local>(
@@ -176,10 +175,11 @@ pub extern "system" fn Java_de_chaoscaot_schemsearch_Native_search<'local>(
     threshold: jfloat,
     limit: jint,
 ) -> jfloatArray {
-    guard(&mut env, std::ptr::null_mut(), |env| {
-        // SAFETY: Schematic.java keeps both handles alive until this returns.
-        let (schem, pattern) = unsafe { (schematic(schematic_handle)?, schematic(pattern_handle)?) };
-        let behavior = SearchBehavior {
+    run_jni_search(
+        &mut env,
+        schematic_handle,
+        pattern_handle,
+        SearchBehavior {
             ignore_block_data: ignore_block_data != JNI_FALSE,
             ignore_block_entities: true,
             ignore_air: ignore_air != JNI_FALSE,
@@ -187,7 +187,56 @@ pub extern "system" fn Java_de_chaoscaot_schemsearch_Native_search<'local>(
             ignore_entities: true,
             threshold,
             invalid_nbt: false,
-        };
+        },
+        limit,
+    )
+}
+
+/// Returns at most `limit` matches (0 = all), flattened as
+/// `[x, y, z, percent, x, y, z, percent, ...]`.
+/// Coordinates are `u16`, so `f32` holds them exactly.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_de_chaoscaot_schemsearch_Native_searchV2<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    schematic_handle: jlong,
+    pattern_handle: jlong,
+    ignore_block_data: jboolean,
+    ignore_block_entities: jboolean,
+    ignore_air: jboolean,
+    air_as_any: jboolean,
+    ignore_entities: jboolean,
+    threshold: jfloat,
+    limit: jint,
+) -> jfloatArray {
+    run_jni_search(
+        &mut env,
+        schematic_handle,
+        pattern_handle,
+        SearchBehavior {
+            ignore_block_data: ignore_block_data != JNI_FALSE,
+            ignore_block_entities: ignore_block_entities != JNI_FALSE,
+            ignore_air: ignore_air != JNI_FALSE,
+            air_as_any: air_as_any != JNI_FALSE,
+            ignore_entities: ignore_entities != JNI_FALSE,
+            threshold,
+            invalid_nbt: false,
+        },
+        limit,
+    )
+}
+
+fn run_jni_search(
+    env: &mut JNIEnv<'_>,
+    schematic_handle: jlong,
+    pattern_handle: jlong,
+    behavior: SearchBehavior,
+    limit: jint,
+) -> jfloatArray {
+    guard(env, std::ptr::null_mut(), |env| {
+        // SAFETY: Schematic.java keeps both handles alive until this returns.
+        let (schem, pattern) = unsafe { (schematic(schematic_handle)?, schematic(pattern_handle)?) };
         let mut matches = search_ref(schem, pattern, behavior);
         if limit > 0 {
             matches.truncate(limit as usize);

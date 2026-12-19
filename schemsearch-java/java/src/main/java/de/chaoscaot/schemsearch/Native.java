@@ -32,6 +32,7 @@ final class Native {
     static native void free(long handle);
 
     /** Returns at most {@code limit} matches (0 = all), flattened as {@code [x, y, z, percent, ...]}. */
-    static native float[] search(long schematic, long pattern, boolean ignoreBlockData,
-                                 boolean ignoreAir, boolean airAsAny, float threshold, int limit);
+    static native float[] searchV2(long schematic, long pattern, boolean ignoreBlockData,
+                                   boolean ignoreBlockEntities, boolean ignoreAir, boolean airAsAny,
+                                   boolean ignoreEntities, float threshold, int limit);
 }

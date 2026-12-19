@@ -59,7 +59,7 @@ pub fn strip_data(schem: &SpongeSchematic) -> SpongeSchematic {
         width: schem.width,
         metadata: CompoundTag::new(),
         offset: [0; 3],
-        entities: None,
+        entities: schem.entities.clone(),
     }
 }
 
@@ -110,6 +110,6 @@ fn match_palette_internal(
         width: pattern.width,
         metadata: CompoundTag::new(),
         offset: [0; 3],
-        entities: None,
+        entities: pattern.entities.clone(),
     }
 }

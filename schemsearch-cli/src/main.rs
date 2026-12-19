@@ -70,14 +70,14 @@ fn main() {
         )
         .arg(
             Arg::new("ignore-block-entities")
-                .help("Ignores block entities when searching [Not Implemented]")
+                .help("Ignores block entities when searching")
                 .short('b')
                 .long("ignore-block-entities")
                 .action(ArgAction::SetTrue),
         )
         .arg(
             Arg::new("ignore-entities")
-                .help("Ignores entities when searching [Not Implemented]")
+                .help("Ignores entities when searching")
                 .short('e')
                 .long("ignore-entities")
                 .action(ArgAction::SetTrue),
