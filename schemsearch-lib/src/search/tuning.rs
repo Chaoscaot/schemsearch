@@ -1,6 +1,6 @@
 //! Internal controls for the differential tests and the standalone benchmark.
 pub use super::reference::search_reference;
-use super::{prepare, Grid, Shape};
+use super::{prepare, Grid, OpenClSearcher, Shape};
 use crate::{Match, SearchBehavior};
 use schemsearch_files::SpongeSchematic;
 use std::time::{Duration, Instant};
@@ -56,7 +56,7 @@ pub fn search_tuned(
     b: SearchBehavior,
     t: &Tuning,
 ) -> Vec<Match> {
-    run(s, p, b, t, || {})
+    run(s, p, b, t, None, || {}).expect("CPU search is infallible")
 }
 
 pub fn profile(
@@ -67,25 +67,32 @@ pub fn profile(
 ) -> (Vec<Match>, Duration, Duration) {
     let start = Instant::now();
     let mut compact = None;
-    let out = run(s, p, b, t, || compact = Some(start.elapsed()));
+    let out = run(s, p, b, t, None, || compact = Some(start.elapsed()))
+        .expect("CPU search is infallible");
     let total = start.elapsed();
     let compact = compact.unwrap_or(total);
     (out, compact, total - compact)
 }
 
-fn run(
+pub(super) struct Scan<'a> {
+    pub tuning: &'a Tuning,
+    pub opencl: Option<&'a OpenClSearcher>,
+}
+
+pub(super) fn run(
     s: &SpongeSchematic,
     p: &SpongeSchematic,
     b: SearchBehavior,
     t: &Tuning,
+    opencl: Option<&OpenClSearcher>,
     prepared: impl FnOnce(),
-) -> Vec<Match> {
+) -> Result<Vec<Match>, String> {
     if s.width < p.width
         || s.height < p.height
         || s.length < p.length
         || p.palette.len() > s.palette.len()
     {
-        return vec![];
+        return Ok(vec![]);
     }
     let blocks = p.block_data.len() as f32;
     let skip = math::round::ceil((blocks * (1.0 - b.threshold)) as f64, 0) as i32;
@@ -100,7 +107,7 @@ fn run(
         blocks,
         skip,
     };
-    prepare::search(s, p, b, &grid, t, prepared)
+    prepare::search(s, p, b, &grid, Scan { tuning: t, opencl }, prepared)
 }
 
 pub fn variants() -> Vec<(&'static str, Tuning)> {

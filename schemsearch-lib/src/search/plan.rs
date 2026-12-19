@@ -2,7 +2,7 @@ use super::{
     boxsum,
     kernel::Code,
     prepare::PAD,
-    tuning::{Filter, Order, Tuning},
+    tuning::{Filter, Order, Scan},
     Grid,
 };
 use crate::{Match, SearchBehavior};
@@ -24,8 +24,9 @@ pub(super) fn execute<C: Code>(
     pattern: &[u32],
     air: u32,
     b: SearchBehavior,
-    t: &Tuning,
-) -> Vec<Match> {
+    scan: Scan<'_>,
+) -> Result<Vec<Match>, String> {
+    let t = scan.tuning;
     let n = pattern.len().min(g.p.volume());
     let mut offsets = Vec::with_capacity(n);
     let mut targets = Vec::with_capacity(n);
@@ -42,7 +43,7 @@ pub(super) fn execute<C: Code>(
             if !eq {
                 guaranteed += 1;
                 if guaranteed >= g.skip {
-                    return vec![];
+                    return Ok(vec![]);
                 }
             }
             continue;
@@ -63,11 +64,11 @@ pub(super) fn execute<C: Code>(
             .map(|(p, s)| p.saturating_sub(*s))
             .sum();
         if deficit >= limit {
-            return vec![];
+            return Ok(vec![]);
         }
     }
     if probes == 0 {
-        return all(g, guaranteed);
+        return Ok(all(g, guaranteed));
     }
     let (dominant, &frequency) = counts.iter().enumerate().max_by_key(|(_, n)| *n).unwrap();
     let dominant = C::from_code(dominant as u32);
@@ -81,14 +82,14 @@ pub(super) fn execute<C: Code>(
         candidates: None,
     };
     if data.len() - PAD < g.s.volume() {
-        return plan.truncated(eq);
+        return Ok(plan.truncated(eq));
     }
     if t.box_sum
         && probes == frequency
         && probes == g.p.volume()
         && (64..=u32::MAX as usize).contains(&probes)
     {
-        return boxsum::uniform(&plan, dominant, eq);
+        return Ok(boxsum::uniform(&plan, dominant, eq));
     }
     if frequency != probes && t.order != Order::Spatial {
         plan.order(&counts, hist, t.order);
@@ -103,11 +104,16 @@ pub(super) fn execute<C: Code>(
         }
         _ => None,
     };
-    if eq {
+    if let Some(opencl) = scan.opencl {
+        if let Some(matches) = opencl.scan(&plan, eq)? {
+            return Ok(matches);
+        }
+    }
+    Ok(if eq {
         C::run::<true>(&plan, t)
     } else {
         C::run::<false>(&plan, t)
-    }
+    })
 }
 
 pub(super) fn all(g: &Grid, count: i32) -> Vec<Match> {

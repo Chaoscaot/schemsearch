@@ -2,7 +2,7 @@ use super::{kernel::Code, plan::Plan, tuning::*, *};
 use nbt::CompoundTag;
 use std::path::PathBuf;
 
-fn behavior(flags: u8, threshold: f32) -> SearchBehavior {
+pub(super) fn behavior(flags: u8, threshold: f32) -> SearchBehavior {
     SearchBehavior {
         ignore_block_data: flags & 1 != 0,
         ignore_air: flags & 2 != 0,
@@ -13,7 +13,7 @@ fn behavior(flags: u8, threshold: f32) -> SearchBehavior {
         threshold,
     }
 }
-fn same(a: &[Match], b: &[Match]) {
+pub(super) fn same(a: &[Match], b: &[Match]) {
     let bits = |m: &Match| (m.x, m.y, m.z, m.percent.to_bits());
     assert_eq!(a.len(), b.len());
     for (x, y) in a.iter().zip(b) {
@@ -93,7 +93,7 @@ impl Rng {
     }
 }
 
-fn schematic(w: u16, h: u16, l: u16, keys: i32) -> SpongeSchematic {
+pub(super) fn schematic(w: u16, h: u16, l: u16, keys: i32) -> SpongeSchematic {
     let names = [
         "x",
         "x[a=1]",

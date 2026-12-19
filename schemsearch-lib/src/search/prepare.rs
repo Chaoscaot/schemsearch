@@ -1,4 +1,4 @@
-use super::{kernel::Code, plan, tuning::Tuning, Grid};
+use super::{kernel::Code, plan, tuning::Scan, Grid};
 use crate::{normalize_data, pattern_mapper::create_reverse_palette, Match, SearchBehavior};
 use schemsearch_files::SpongeSchematic;
 use std::collections::HashMap;
@@ -17,9 +17,9 @@ pub(super) fn search(
     p: &SpongeSchematic,
     b: SearchBehavior,
     g: &Grid,
-    t: &Tuning,
+    scan: Scan<'_>,
     prepared: impl FnOnce(),
-) -> Vec<Match> {
+) -> Result<Vec<Match>, String> {
     let key = |name| {
         if b.ignore_block_data {
             Key::Name(normalize_data(name, true))
@@ -78,14 +78,14 @@ pub(super) fn search(
             }
         }
         prepared();
-        return if g.skip <= 0 {
+        return Ok(if g.skip <= 0 {
             Vec::new()
         } else {
             plan::all(g, 0)
-        };
+        });
     }
     let Some(volume) = g.s.w.checked_mul(g.s.l).and_then(|v| v.checked_mul(g.s.h)) else {
-        return vec![];
+        return Ok(vec![]);
     };
     let lookup = |id: i32| {
         if b.ignore_block_data {
@@ -105,7 +105,7 @@ pub(super) fn search(
     macro_rules! compact {
         ($encoded:expr) => {{
             let Some((codes, hist)) = $encoded else {
-                return vec![];
+                return Ok(vec![]);
             };
             if b.ignore_block_data {
                 // Stripping creates classes only for values present in the
@@ -117,7 +117,7 @@ pub(super) fn search(
                 }
             }
             prepared();
-            plan::execute(g, &codes, &hist, &pattern, air, b, t)
+            plan::execute(g, &codes, &hist, &pattern, air, b, scan)
         }};
     }
     match never {

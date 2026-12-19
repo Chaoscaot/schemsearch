@@ -4,6 +4,7 @@ mod kernel;
 mod kernel_avx2;
 #[cfg(target_arch = "x86_64")]
 mod kernel_avx512;
+mod opencl;
 mod plan;
 mod prepare;
 mod reference;
@@ -11,6 +12,8 @@ mod reference;
 mod tests;
 #[doc(hidden)]
 pub mod tuning;
+
+pub use opencl::OpenClSearcher;
 
 use crate::{Match, SearchBehavior};
 use schemsearch_files::SpongeSchematic;

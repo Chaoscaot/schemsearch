@@ -26,7 +26,7 @@ use clap::{command, Arg, ArgAction, ValueHint};
 use std::path::PathBuf;
 use std::str::FromStr;
 use clap::error::ErrorKind;
-use schemsearch_lib::{Match, SearchBehavior};
+use schemsearch_lib::{Match, OpenClSearcher, SearchBehavior};
 use crate::types::{PathSchematicSupplier, SchematicSupplier, SchematicSupplierType};
 #[cfg(feature = "sql")]
 use futures::executor::block_on;
@@ -95,6 +95,12 @@ fn main() {
                 .short('A')
                 .long("air-as-any")
                 .action(ArgAction::SetTrue),
+        )
+        .arg(
+            Arg::new("opencl")
+                .long("opencl")
+                .action(ArgAction::SetTrue)
+                .help("Use OpenCL GPU acceleration for pattern scanning"),
         )
         .arg(
             Arg::new("invalid-nbt")
@@ -270,6 +276,13 @@ fn main() {
         cmd.error(ErrorKind::MissingRequiredArgument, "No schematics specified").exit();
     }
 
+    let opencl = (matches.get_flag("opencl") && !search_behavior.invalid_nbt).then(|| {
+        OpenClSearcher::new().unwrap_or_else(|e| {
+            eprintln!("Error initializing OpenCL: {e}");
+            std::process::exit(1)
+        })
+    });
+
     let output: Vec<&(OutputFormat, OutputSink)> = matches.get_many::<(OutputFormat, OutputSink)>("output").expect("Error").collect();
     let mut output: Vec<(OutputFormat, Box<dyn Write>)> = output.into_iter().map(|x| (x.0.clone(), x.1.output())).collect();
 
@@ -298,12 +311,12 @@ fn main() {
                         matches: Vec::default(),
                     }
                 };
-                search_in_schem(schematic, pattern.as_ref(), search_behavior, schem)
+                search_in_schem(schematic, pattern.as_ref(), search_behavior, schem, opencl.as_ref())
             }
             #[cfg(feature = "sql")]
             SchematicSupplierType::SQL(schem) => {
                 match schem.get_schematic() {
-                    Ok(schematic) => search_in_schem(schematic, pattern.as_ref(), search_behavior, schem),
+                    Ok(schematic) => search_in_schem(schematic, pattern.as_ref(), search_behavior, schem, opencl.as_ref()),
                     Err(e) => {
                         eprintln!("Error while loading schematic ({}): {}", schem.get_name(), e.to_string());
                         SearchResult {
@@ -339,7 +352,13 @@ fn main() {
     }
 }
 
-fn search_in_schem(schematic: SpongeSchematic, pattern: Option<&SpongeSchematic>, search_behavior: SearchBehavior, schem: &impl SchematicSupplier) -> SearchResult {
+fn search_in_schem(
+    schematic: SpongeSchematic,
+    pattern: Option<&SpongeSchematic>,
+    search_behavior: SearchBehavior,
+    schem: &impl SchematicSupplier,
+    opencl: Option<&OpenClSearcher>,
+) -> SearchResult {
     if search_behavior.invalid_nbt {
         if has_invalid_nbt(schematic) {
             SearchResult {
@@ -358,10 +377,16 @@ fn search_in_schem(schematic: SpongeSchematic, pattern: Option<&SpongeSchematic>
             }
         }
     } else {
-        SearchResult {
-            name: schem.get_name(),
-            matches: search(schematic, pattern.unwrap(), search_behavior),
-        }
+        let pattern = pattern.unwrap();
+        let name = schem.get_name();
+        let matches = match opencl {
+            Some(device) => device.search(&schematic, pattern, search_behavior).unwrap_or_else(|e| {
+                eprintln!("Warning: OpenCL search failed for {name}: {e}. Falling back to CPU.");
+                search(schematic, pattern, search_behavior)
+            }),
+            None => search(schematic, pattern, search_behavior),
+        };
+        SearchResult { name, matches }
     }
 }
 
