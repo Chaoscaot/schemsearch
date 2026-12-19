@@ -26,9 +26,8 @@
 
 use std::any::Any;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::PathBuf;
 
-use jni::objects::{JByteArray, JClass, JString};
+use jni::objects::{JByteArray, JClass};
 use jni::sys::{jboolean, jfloat, jfloatArray, jint, jintArray, jlong, JNI_FALSE};
 use jni::JNIEnv;
 use schemsearch_files::SpongeSchematic;
@@ -114,20 +113,6 @@ unsafe fn schematic<'a>(handle: jlong) -> Result<&'a SpongeSchematic, Error> {
 }
 
 #[no_mangle]
-pub extern "system" fn Java_de_chaoscaot_schemsearch_Native_loadFile<'local>(
-    mut env: JNIEnv<'local>,
-    _class: JClass<'local>,
-    path: JString<'local>,
-) -> jlong {
-    guard(&mut env, 0, |env| {
-        let path: String = env.get_string(&path)?.into();
-        let schematic = SpongeSchematic::load(&PathBuf::from(&path))
-            .map_err(|e| Error::Io(format!("{path}: {e}")))?;
-        Ok(into_handle(schematic))
-    })
-}
-
-#[no_mangle]
 pub extern "system" fn Java_de_chaoscaot_schemsearch_Native_loadBytes<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
@@ -148,7 +133,7 @@ pub extern "system" fn Java_de_chaoscaot_schemsearch_Native_dimensions<'local>(
     handle: jlong,
 ) -> jintArray {
     guard(&mut env, std::ptr::null_mut(), |env| {
-        // SAFETY: Schematic.java passes a live handle while holding its lock.
+        // SAFETY: called once from the Schematic constructor on a freshly loaded handle.
         let s = unsafe { schematic(handle)? };
         let dims = [s.width as i32, s.height as i32, s.length as i32];
         let array = env.new_int_array(3)?;

@@ -24,8 +24,6 @@ final class Native {
     private Native() {
     }
 
-    static native long loadFile(String path) throws IOException;
-
     static native long loadBytes(byte[] bytes) throws IOException;
 
     /** Returns {@code [width, height, length]}. */

@@ -19,7 +19,7 @@ package de.chaoscaot.schemsearch;
 
 import java.io.IOException;
 import java.lang.ref.Cleaner;
-import java.nio.file.FileSystems;
+import java.lang.ref.Reference;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Objects;
@@ -68,7 +68,7 @@ public final class Schematic implements AutoCloseable {
             free(idle);
         }
 
-        /** Closes the schematic. Called once by the cleaner, from close() or after garbage collection. */
+        /** Closes the schematic. Idempotent; also the cleaner action after garbage collection. */
         @Override
         public void run() {
             long idle;
@@ -77,6 +77,10 @@ public final class Schematic implements AutoCloseable {
                 idle = takeIfIdle();
             }
             free(idle);
+        }
+
+        synchronized boolean isFreed() {
+            return handle == 0;
         }
 
         private long takeIfIdle() {
@@ -96,32 +100,27 @@ public final class Schematic implements AutoCloseable {
     }
 
     private Schematic(long handle) {
-        int[] dims;
         try {
-            dims = Native.dimensions(handle);
+            int[] dims = Native.dimensions(handle);
+            this.width = dims[0];
+            this.height = dims[1];
+            this.length = dims[2];
+            this.state = new State(handle);
+            this.cleanable = CLEANER.register(this, state);
         } catch (RuntimeException | Error e) {
             Native.free(handle);
             throw e;
         }
-        this.width = dims[0];
-        this.height = dims[1];
-        this.length = dims[2];
-        this.state = new State(handle);
-        this.cleanable = CLEANER.register(this, state);
     }
 
     /**
-     * Loads a gzip-compressed {@code .schem} file. Paths on other file systems, such as inside a
-     * ZIP file, are read into memory first.
+     * Loads a gzip-compressed {@code .schem} file from any file system, including paths inside ZIP files.
      *
      * @throws IOException if the file cannot be read or is not a valid schematic
      */
     public static Schematic load(Path path) throws IOException {
         Objects.requireNonNull(path, "path");
-        if (path.getFileSystem() != FileSystems.getDefault()) {
-            return fromBytes(Files.readAllBytes(path));
-        }
-        return new Schematic(Native.loadFile(path.toString()));
+        return fromBytes(Files.readAllBytes(path));
     }
 
     /**
@@ -148,7 +147,11 @@ public final class Schematic implements AutoCloseable {
 
     /** Marks a search as running and returns the live handle. Pair with {@link #release()}. */
     long acquire() {
-        return state.acquire();
+        try {
+            return state.acquire();
+        } finally {
+            Reference.reachabilityFence(this);
+        }
     }
 
     void release() {
@@ -161,6 +164,13 @@ public final class Schematic implements AutoCloseable {
      */
     @Override
     public void close() {
+        // Close directly: clean() returns at once if another thread is still running the action.
+        state.run();
         cleanable.clean();
+    }
+
+    /** For tests: whether the native memory has been freed. */
+    boolean isFreed() {
+        return state.isFreed();
     }
 }

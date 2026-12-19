@@ -186,18 +186,21 @@ public final class SchemSearchTest {
         expectThrows(IOException.class, () -> Schematic.fromBytes(new byte[] {1, 2, 3}));
         expectThrows(IOException.class, () -> Schematic.fromBytes(new byte[0]));
         expectThrows(NullPointerException.class, () -> Schematic.fromBytes(null));
+        expectThrows(NullPointerException.class, () -> Schematic.load(null));
     }
 
     private static void closedSchematic() throws IOException {
         Schematic simple = load("simple.schem");
         simple.close();
+        check(simple.isFreed(), "close() without searches must free at once");
         simple.close();
-        try (Schematic endstone = load("endstone.schem")) {
-            expectThrows(IllegalStateException.class, () -> SchemSearch.search(simple, endstone));
-            expectThrows(IllegalStateException.class, () -> SchemSearch.search(endstone, simple));
-            // The failed search above must not leave endstone marked as in use.
-            checkEquals(List.of(new Match(0, 0, 0, 1.0f)), SchemSearch.search(endstone, endstone));
-        }
+        Schematic endstone = load("endstone.schem");
+        expectThrows(IllegalStateException.class, () -> SchemSearch.search(simple, endstone));
+        expectThrows(IllegalStateException.class, () -> SchemSearch.search(endstone, simple));
+        checkEquals(List.of(new Match(0, 0, 0, 1.0f)), SchemSearch.search(endstone, endstone));
+        // The failed searches above must not leave endstone counted as in use.
+        endstone.close();
+        check(endstone.isFreed(), "a failed search leaked its count");
     }
 
     private static void invalidOptions() {
@@ -276,6 +279,7 @@ public final class SchemSearchTest {
                     }
                 }
                 expectThrows(IllegalStateException.class, () -> SchemSearch.search(simple, endstone));
+                check(simple.isFreed() && endstone.isFreed(), "last search did not free the handles");
             }
         } finally {
             pool.shutdownNow();
@@ -297,13 +301,15 @@ public final class SchemSearchTest {
             futures.add(pool.submit(() -> holdThenAcquire(a, b, holding, closing)));
             futures.add(pool.submit(() -> holdThenAcquire(b, a, holding, closing)));
             holding.await();
-            futures.add(pool.submit(a::close));
-            futures.add(pool.submit(b::close));
-            Thread.sleep(200); // let both close() calls start
+            // close() must return while both searches still hold their first schematic.
+            pool.submit(a::close).get(10, TimeUnit.SECONDS);
+            pool.submit(b::close).get(10, TimeUnit.SECONDS);
+            check(!a.isFreed() && !b.isFreed(), "freed while a search held the handle");
             closing.countDown();
             for (Future<?> future : futures) {
                 future.get(10, TimeUnit.SECONDS);
             }
+            check(a.isFreed() && b.isFreed(), "last release did not free the handles");
         } finally {
             pool.shutdownNow();
         }

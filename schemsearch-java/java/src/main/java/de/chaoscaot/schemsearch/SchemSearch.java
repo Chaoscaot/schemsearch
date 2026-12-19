@@ -17,6 +17,7 @@
 
 package de.chaoscaot.schemsearch;
 
+import java.lang.ref.Reference;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -51,7 +52,7 @@ public final class SchemSearch {
     /**
      * Finds positions where {@code pattern} occurs in {@code schematic}.
      *
-     * @return at most {@code options.limit()} matches, in the order the native search reports them
+     * @return at most {@code options.limit()} matches (all when the limit is 0), in the order the native search reports them
      * @throws IllegalStateException if either schematic is closed
      */
     public static List<Match> search(Schematic schematic, Schematic pattern, SearchOptions options) {
@@ -70,6 +71,9 @@ public final class SchemSearch {
             }
         } finally {
             schematic.release();
+            // Keep both alive until released, in case the caller passed temporaries.
+            Reference.reachabilityFence(schematic);
+            Reference.reachabilityFence(pattern);
         }
         List<Match> matches = new ArrayList<>(flat.length / 4);
         for (int i = 0; i < flat.length; i += 4) {
