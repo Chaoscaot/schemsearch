@@ -66,6 +66,22 @@ This project is build using Rust for the CLI and library. It can be built using 
 cargo build --release
 ```
 
+### Java (JNI)
+`schemsearch-java` exposes the search to Java 17+ through JNI. Build the native library and `target/java/schemsearch.jar` with
+```bash
+make java
+```
+then put `target/release/libschemsearch_java.so` (`.dylib` on macOS, `schemsearch_java.dll` on Windows) on `java.library.path`:
+```java
+SchemSearch.loadLibrary(); // or SchemSearch.load(Path.of("/path/to/libschemsearch_java.so"))
+
+try (Schematic pattern = Schematic.load(Path.of("pattern.schem"));
+     Schematic schematic = Schematic.load(Path.of("build.schem"))) {
+    List<Match> matches = SchemSearch.search(schematic, pattern, SearchOptions.DEFAULT.withThreshold(0.95f));
+}
+```
+`Schematic.fromBytes` parses a schematic held in memory. A loaded pattern can be shared by searches on several threads; `close()` frees the native memory once they finish. Unlike the CLI there is no match limit. On Java 22+ pass `--enable-native-access=ALL-UNNAMED` to silence the native access warning. Run the tests with `make java-test`.
+
 ### Features: schemsearch-sql
 This feature is not enabled by default as it is a specific implementation for the SteamWar.de Minecraft server.
 **You shouldn't enable this feature unless you know what you are doing.**
