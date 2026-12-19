@@ -15,8 +15,6 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-#[cfg(feature = "sql")]
-use std::io::Cursor;
 use std::path::PathBuf;
 #[cfg(feature = "sql")]
 use futures::executor::block_on;
@@ -53,8 +51,8 @@ pub struct SqlSchematicSupplier {
 #[cfg(feature = "sql")]
 impl SqlSchematicSupplier {
     pub fn get_schematic(&self) -> Result<SpongeSchematic, String> {
-        let mut schemdata = block_on(load_schemdata(self.node.id));
-        SpongeSchematic::load_data(&mut Cursor::new(schemdata.as_mut_slice()))
+        let schemdata = block_on(load_schemdata(self.node.id));
+        SpongeSchematic::load_bytes(&schemdata)
     }
 }
 

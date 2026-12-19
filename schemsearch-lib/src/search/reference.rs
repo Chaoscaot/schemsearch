@@ -1,14 +1,19 @@
+use crate::pattern_mapper::{match_palette, match_palette_adapt};
+use crate::{Match, SearchBehavior};
 use math::round::ceil;
 use schemsearch_files::SpongeSchematic;
-use crate::{Match, SearchBehavior};
-use crate::pattern_mapper::{match_palette, match_palette_adapt};
 
-pub fn search(
+// Baseline for differential testing and benchmarking. Validate lengths before
+// entering the original pointer loop, even when called by an external bench.
+pub fn search_reference(
     schem: SpongeSchematic,
     pattern_schem: &SpongeSchematic,
     search_behavior: SearchBehavior,
 ) -> Vec<Match> {
-    if schem.width < pattern_schem.width || schem.height < pattern_schem.height || schem.length < pattern_schem.length {
+    if schem.width < pattern_schem.width
+        || schem.height < pattern_schem.height
+        || schem.length < pattern_schem.length
+    {
         return Vec::new();
     }
 
@@ -16,21 +21,38 @@ pub fn search(
         return Vec::new();
     }
 
-    let pattern_schem = match_palette(&schem, &pattern_schem, search_behavior.ignore_block_data);
+    for input in [&schem, pattern_schem] {
+        let volume = usize::from(input.width)
+            .checked_mul(input.length.into())
+            .unwrap()
+            .checked_mul(input.height.into())
+            .unwrap();
+        assert!(input.block_data.len() >= volume);
+    }
+
+    let pattern_schem = match_palette(&schem, pattern_schem, search_behavior.ignore_block_data);
 
     let mut matches: Vec<Match> = Vec::with_capacity(4);
 
     let pattern_data = pattern_schem.block_data.as_ptr();
 
     let schem_data = if search_behavior.ignore_block_data {
-        match_palette_adapt(&schem, &pattern_schem.palette, search_behavior.ignore_block_data)
+        match_palette_adapt(
+            &schem,
+            &pattern_schem.palette,
+            search_behavior.ignore_block_data,
+        )
     } else {
         schem.block_data
     };
 
-    let schem_data = schem_data.as_ptr();
+    let schem_ptr = schem_data.as_ptr();
 
-    let air_id = if search_behavior.ignore_air || search_behavior.air_as_any { pattern_schem.palette.get("minecraft:air").unwrap_or(&-1) } else { &-1};
+    let air_id = if search_behavior.ignore_air || search_behavior.air_as_any {
+        pattern_schem.palette.get("minecraft:air").unwrap_or(&-1)
+    } else {
+        &-1
+    };
 
     let pattern_blocks = pattern_schem.block_data.len() as f32;
     let i_pattern_blocks = pattern_blocks as i32;
@@ -43,22 +65,30 @@ pub fn search(
     let schem_height = schem.height as usize;
     let schem_length = schem.length as usize;
 
-    let skip_amount = ceil((pattern_blocks * (1.0 - search_behavior.threshold)) as f64, 0) as i32;
+    let skip_amount = ceil(
+        (pattern_blocks * (1.0 - search_behavior.threshold)) as f64,
+        0,
+    ) as i32;
 
     for y in 0..=schem_height - pattern_height {
         for z in 0..=schem_length - pattern_length {
             for x in 0..=schem_width - pattern_width {
                 let mut not_matching = 0;
-                'outer:
-                for j in 0..pattern_height {
+                'outer: for j in 0..pattern_height {
                     for k in 0..pattern_length {
-                        'inner:
-                        for i in 0..pattern_width {
+                        'inner: for i in 0..pattern_width {
                             let index = (x + i) + schem_width * ((z + k) + (y + j) * schem_length);
                             let pattern_index = i + pattern_width * (k + j * pattern_length);
-                            let data = unsafe { *schem_data.add(index) };
+                            // SAFETY: the loops stay within the volumes checked above.
+                            // Both palette mappings preserve length and the backing Vecs
+                            // remain alive throughout the loop.
+                            debug_assert!(index < schem_data.len());
+                            debug_assert!(pattern_index < pattern_schem.block_data.len());
+                            let data = unsafe { *schem_ptr.add(index) };
                             let pattern_data = unsafe { *pattern_data.add(pattern_index) };
-                            if (search_behavior.ignore_air && data != *air_id) || (search_behavior.air_as_any && pattern_data != *air_id) {
+                            if (search_behavior.ignore_air && data != *air_id)
+                                || (search_behavior.air_as_any && pattern_data != *air_id)
+                            {
                                 continue 'inner;
                             }
                             if data != pattern_data {
@@ -83,5 +113,5 @@ pub fn search(
         }
     }
 
-    return matches;
+    matches
 }

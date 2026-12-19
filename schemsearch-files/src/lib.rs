@@ -62,12 +62,49 @@ pub struct Entity {
 }
 
 impl SpongeSchematic {
+    const MAX_BUFFERED_COMPRESSED: u64 = 64 * 1024 * 1024;
+    const MAX_BUFFERED_RAW: usize = 256 * 1024 * 1024;
+
     pub fn load_data<R>(data: &mut R) -> Result<SpongeSchematic, String>
     where
         R: Read,
     {
-        let nbt: CompoundTag =
-            nbt::decode::read_gzip_compound_tag(data).map_err(|e| e.to_string())?;
+        Self::from_tag(nbt::decode::read_gzip_compound_tag(data).map_err(|e| e.to_string())?)
+    }
+
+    pub fn load_bytes(bytes: &[u8]) -> Result<SpongeSchematic, String> {
+        Self::load_bytes_with_limit(bytes, Self::MAX_BUFFERED_RAW)
+    }
+
+    fn load_bytes_with_limit(bytes: &[u8], max_raw: usize) -> Result<SpongeSchematic, String> {
+        // Streaming NBT can finish before the gzip trailer.
+        // Fall back to streaming decode on failure to preserve that behaviour.
+        if bytes.len() as u64 <= Self::MAX_BUFFERED_COMPRESSED {
+            if let Some(schematic) = Self::buffered_with_limit(bytes, max_raw) {
+                return Ok(schematic);
+            }
+        }
+        Self::streaming(bytes)
+    }
+
+    fn buffered_with_limit(bytes: &[u8], max_raw: usize) -> Option<Self> {
+        let mut raw = Vec::new();
+        flate2::read::GzDecoder::new(bytes)
+            .take(max_raw as u64 + 1)
+            .read_to_end(&mut raw)
+            .ok()?;
+        if raw.len() > max_raw {
+            return None;
+        }
+        let tag = nbt::decode::read_compound_tag(&mut raw.as_slice()).ok()?;
+        Self::from_tag(tag).ok()
+    }
+
+    fn streaming(mut bytes: &[u8]) -> Result<Self, String> {
+        Self::from_tag(nbt::decode::read_gzip_compound_tag(&mut bytes).map_err(|e| e.to_string())?)
+    }
+
+    fn from_tag(nbt: CompoundTag) -> Result<Self, String> {
         let version = nbt.get_i32("Version").unwrap_or_else(|_| {
             return if nbt.contains_key("Blocks") {
                 3
@@ -93,6 +130,25 @@ impl SpongeSchematic {
 
     pub fn load(path: &PathBuf) -> Result<SpongeSchematic, String> {
         let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        if let Ok(meta) = file.metadata() {
+            if meta.is_file() && meta.len() <= Self::MAX_BUFFERED_COMPRESSED {
+                let mut bytes = Vec::with_capacity(meta.len() as usize);
+                match file
+                    .by_ref()
+                    .take(Self::MAX_BUFFERED_COMPRESSED + 1)
+                    .read_to_end(&mut bytes)
+                {
+                    Ok(_) => {
+                        if bytes.len() as u64 <= Self::MAX_BUFFERED_COMPRESSED {
+                            return Self::load_bytes(&bytes);
+                        }
+                        let mut chained = bytes.as_slice().chain(file);
+                        return Self::load_data(&mut chained);
+                    }
+                    Err(err) => return Self::streaming(&bytes).map_err(|_| err.to_string()),
+                }
+            }
+        }
         Self::load_data(&mut file)
     }
 
@@ -152,10 +208,22 @@ impl SpongeSchematic {
             height: nbt.get_i16("Height").map_err(|e| e.to_string())? as u16,
             length: nbt.get_i16("Length").map_err(|e| e.to_string())? as u16,
             offset: read_offset(nbt.get_i32_vec("Offset").map_err(|e| e.to_string())?)?,
-            palette_max: compute_palette_max(blocks.get_compound_tag("Palette").map_err(|e| e.to_string())?) + 1,
-            palette: read_palette(blocks.get_compound_tag("Palette").map_err(|e| e.to_string())?),
+            palette_max: compute_palette_max(
+                blocks
+                    .get_compound_tag("Palette")
+                    .map_err(|e| e.to_string())?,
+            ) + 1,
+            palette: read_palette(
+                blocks
+                    .get_compound_tag("Palette")
+                    .map_err(|e| e.to_string())?,
+            ),
             block_data: read_blocks(blocks.get_i8_vec("Data").map_err(|e| e.to_string())?),
-            block_entities: read_tile_entities(blocks.get_compound_tag_vec("BlockEntities").unwrap_or_else(|_| vec![]))?,
+            block_entities: read_tile_entities(
+                blocks
+                    .get_compound_tag_vec("BlockEntities")
+                    .unwrap_or_else(|_| vec![]),
+            )?,
             entities: None,
         })
     }
@@ -214,33 +282,204 @@ fn read_blocks(blockdata: &Vec<i8>) -> Vec<i32> {
 
 #[inline]
 pub fn read_varint_array(read: &Vec<i8>) -> Vec<i32> {
-    let mut data = Vec::new();
-    let mut value: i32 = 0;
-    let mut position = 0;
-    let mut current_byte;
-    let mut cursor = 0;
-    loop {
-        match read.get(cursor) {
-            Some(byte) => {
-                current_byte = *byte as u8;
-                cursor += 1;
+    let mut data = Vec::with_capacity(read.len());
+    let mut rest = read.as_slice();
+    while !rest.is_empty() {
+        // Most runs (especially air) consist entirely of one-byte IDs.
+        // Widen a whole run at once, always starting at a varint boundary.
+        if let Some(chunk) = rest.first_chunk::<16>() {
+            if u128::from_ne_bytes(chunk.map(|v| v as u8)) & u128::from_ne_bytes([0x80; 16]) == 0 {
+                data.extend(chunk.iter().map(|&v| i32::from(v)));
+                rest = &rest[16..];
+                continue;
             }
-            None => break,
-        };
-
-        value |= (((current_byte & 0x7F) as u32) << position) as i32;
-
-        if (current_byte & 0x80) == 0 {
-            data.push(value);
-            value = 0;
-            position = 0;
-        } else {
-            position += 7;
-
-            if position > 32 {
+        }
+        let mut value = 0;
+        for shift in (0..=28).step_by(7) {
+            let Some((&byte, tail)) = rest.split_first() else {
+                return data; // Ignore an incomplete final varint.
+            };
+            rest = tail;
+            value |= i32::from(byte & 0x7f) << shift;
+            if byte >= 0 {
+                data.push(value);
+                break;
+            }
+            if shift == 28 {
                 panic!("VarInt too big");
             }
         }
     }
     data
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn fixtures() -> impl Iterator<Item = PathBuf> {
+        ["../tests", "../tests/warships", "../tests/wargears"]
+            .into_iter()
+            .flat_map(|dir| fs::read_dir(dir).unwrap())
+            .map(|entry| entry.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|ext| ext == "schem"))
+    }
+
+    fn reference_varints(bytes: &[i8]) -> Vec<i32> {
+        let mut ids = Vec::new();
+        let (mut value, mut shift) = (0, 0);
+        for &byte in bytes {
+            value |= i32::from(byte & 0x7f) << shift;
+            if byte >= 0 {
+                ids.push(value);
+                value = 0;
+                shift = 0;
+            } else {
+                shift += 7;
+            }
+        }
+        ids
+    }
+
+    #[test]
+    fn varint_boundaries() {
+        for prefix in 0..=32 {
+            let mut input = vec![127; prefix];
+            input.extend([-128, 1, -1, -1, 127, -1, -1, -1, -1, 15, 0, -128]);
+            let mut expected = vec![127; prefix];
+            expected.extend([128, 2_097_151, -1, 0]);
+            assert_eq!(read_varint_array(&input), expected);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "VarInt too big")]
+    fn overlong_varint() {
+        read_varint_array(&vec![-128; 5]);
+    }
+
+    #[test]
+    fn buffered_matches_streaming() {
+        for path in fixtures() {
+            let bytes = fs::read(path).unwrap();
+            let a = SpongeSchematic::buffered_with_limit(&bytes, SpongeSchematic::MAX_BUFFERED_RAW).unwrap();
+            let b = SpongeSchematic::streaming(&bytes).unwrap();
+            assert_eq!(a.data_version, b.data_version);
+            let encode = |tag: &CompoundTag| {
+                let mut buf = Vec::new();
+                nbt::encode::write_compound_tag(&mut buf, tag).unwrap();
+                buf
+            };
+            assert_eq!(encode(&a.metadata), encode(&b.metadata));
+            assert_eq!((a.width, a.height, a.length), (b.width, b.height, b.length));
+            assert_eq!(a.offset, b.offset);
+            assert_eq!(a.palette_max, b.palette_max);
+            assert_eq!(a.palette, b.palette);
+            assert_eq!(a.block_data, b.block_data);
+            let blocks = |s: SpongeSchematic| {
+                s.block_entities
+                    .into_iter()
+                    .map(|e| (e.id, e.pos))
+                    .collect::<Vec<_>>()
+            };
+            let entities = |s: &SpongeSchematic| {
+                s.entities
+                    .as_ref()
+                    .map(|v| v.iter().map(|e| (e.id.clone(), e.pos)).collect::<Vec<_>>())
+            };
+            assert_eq!(entities(&a), entities(&b));
+            assert_eq!(blocks(a), blocks(b));
+        }
+    }
+
+    #[test]
+    fn truncated_gzip() {
+        for path in fixtures() {
+            let bytes = fs::read(path).unwrap();
+            for len in [0, bytes.len() / 2, bytes.len() - 4] {
+                let partial = &bytes[..len];
+                assert_eq!(
+                    SpongeSchematic::load_bytes(partial).err(),
+                    SpongeSchematic::streaming(partial).err()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn load_data_does_not_wait_for_eof() {
+        struct NonEofReader<'a> {
+            data: &'a [u8],
+            pos: usize,
+        }
+        impl Read for NonEofReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.pos >= self.data.len() {
+                    panic!("load_data kept reading past complete gzip member");
+                }
+                let n = (self.data.len() - self.pos).min(buf.len());
+                buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+                self.pos += n;
+                Ok(n)
+            }
+        }
+
+        let bytes = fs::read("../tests/Pattern.schem").unwrap();
+        let mut reader = NonEofReader {
+            data: &bytes,
+            pos: 0,
+        };
+        let loaded = SpongeSchematic::load_data(&mut reader).unwrap();
+        let expected = SpongeSchematic::load_bytes(&bytes).unwrap();
+        assert_eq!(loaded.block_data, expected.block_data);
+    }
+
+    #[test]
+    fn buffered_limit_falls_back_to_streaming() {
+        let bytes = fs::read("../tests/simple.schem").unwrap();
+        assert!(SpongeSchematic::buffered_with_limit(&bytes, 16).is_none());
+        let expected = SpongeSchematic::streaming(&bytes).unwrap();
+        let loaded = SpongeSchematic::load_bytes_with_limit(&bytes, 16).unwrap();
+        assert_eq!(loaded.block_data, expected.block_data);
+    }
+
+    #[test]
+    #[ignore = "release loader timings"]
+    fn profile_warships() {
+        use std::time::{Duration, Instant};
+        for path in fixtures().filter(|p| p.starts_with("../tests/warships")) {
+            let bytes = fs::read(&path).unwrap();
+            let mut times = Vec::new();
+            let tag = nbt::decode::read_gzip_compound_tag(&mut bytes.as_slice()).unwrap();
+            let block_data = tag.get_i8_vec("BlockData").unwrap();
+            let expected = reference_varints(block_data);
+            for _ in 0..15 {
+                let start = Instant::now();
+                let mut raw = Vec::new();
+                flate2::read::GzDecoder::new(bytes.as_slice())
+                    .read_to_end(&mut raw)
+                    .unwrap();
+                let inflate = start.elapsed();
+                let tag = nbt::decode::read_compound_tag(&mut raw.as_slice()).unwrap();
+                let decode = start.elapsed();
+                let s = SpongeSchematic::from_tag(tag).unwrap();
+                std::hint::black_box(&s);
+                let fields = start.elapsed() - decode;
+                drop(s);
+                let varint_start = Instant::now();
+                let ids = read_varint_array(block_data);
+                std::hint::black_box(&ids);
+                let varint = varint_start.elapsed();
+                assert_eq!(ids, expected);
+                times.push([decode + fields, inflate, decode - inflate, fields, varint]);
+            }
+            times.sort();
+            println!(
+                "{} total/inflate/nbt/fields incl varints/varints alone (ms) {:?}",
+                path.display(),
+                times[7].map(|d: Duration| d.as_secs_f64() * 1000.)
+            );
+        }
+    }
 }
