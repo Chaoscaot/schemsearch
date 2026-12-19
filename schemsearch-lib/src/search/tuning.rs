@@ -1,6 +1,6 @@
 //! Internal controls for the differential tests and the standalone benchmark.
 pub use super::reference::search_reference;
-use super::{prepare, Grid, OpenClSearcher, Shape};
+use super::{entities::EntityIndex, prepare, Grid, OpenClSearcher, Shape};
 use crate::{Match, SearchBehavior};
 use schemsearch_files::SpongeSchematic;
 use std::time::{Duration, Instant};
@@ -94,8 +94,25 @@ pub(super) fn run(
     {
         return Ok(vec![]);
     }
+    let s_entities = s.entities.as_deref().unwrap_or(&[]);
+    let p_entities = p.entities.as_deref().unwrap_or(&[]);
+    let entity_index =
+        if !b.ignore_entities && (!s_entities.is_empty() || !p_entities.is_empty()) {
+            Some(EntityIndex::new(
+                s_entities,
+                p_entities,
+                p.into(),
+                p.block_data.len(),
+            ))
+        } else {
+            None
+        };
+
     let blocks = p.block_data.len() as f32;
-    let skip = math::round::ceil((blocks * (1.0 - b.threshold)) as f64, 0) as i32;
+    let skip = match &entity_index {
+        Some(idx) => idx.block_skip(b.threshold),
+        None => math::round::ceil((blocks * (1.0 - b.threshold)) as f64, 0) as i32,
+    };
     let grid = Grid {
         s: s.into(),
         p: p.into(),
@@ -107,7 +124,11 @@ pub(super) fn run(
         blocks,
         skip,
     };
-    prepare::search(s, p, b, &grid, Scan { tuning: t, opencl }, prepared)
+    let hits = prepare::search(s, p, b, &grid, Scan { tuning: t, opencl }, prepared)?;
+    Ok(match entity_index {
+        Some(idx) => idx.filter_hits(hits, b.threshold, t.parallel),
+        None => grid.into_matches(hits),
+    })
 }
 
 pub fn variants() -> Vec<(&'static str, Tuning)> {

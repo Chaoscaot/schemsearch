@@ -1,5 +1,4 @@
-use super::{kernel::Code, plan::Plan};
-use crate::Match;
+use super::{kernel::Code, plan::Plan, Hit};
 
 // In-place, separable box sums. At each step the outgoing element is
 // read before being overwritten. The caller bounds the volume by u32::MAX.
@@ -47,7 +46,7 @@ fn slide(data: &mut [u32], stride: usize, width: usize) {
     data[tail..tail + stride].copy_from_slice(&sum);
 }
 
-pub(super) fn uniform<C: Code>(p: &Plan<C>, target: C, eq: bool) -> Vec<Match> {
+pub(super) fn uniform<C: Code>(p: &Plan<C>, target: C, eq: bool) -> Vec<Hit> {
     let mut out = Vec::new();
     let sums = windows(p, target, eq);
     for (y, z, base) in p.grid.rows() {

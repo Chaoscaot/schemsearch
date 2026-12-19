@@ -76,6 +76,7 @@ mod tests {
                 BlockEntity {
                     id: "minecraft:chest".to_owned(),
                     pos: [0, 0, 0],
+                    data: CompoundTag::new(),
                 }
             ],
             entities: None,
@@ -100,6 +101,7 @@ mod tests {
                 BlockEntity {
                     id: "minecraft:chest".to_owned(),
                     pos: [1, 0, 0],
+                    data: CompoundTag::new(),
                 }
             ],
             entities: None,

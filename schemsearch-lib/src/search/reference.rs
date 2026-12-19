@@ -1,3 +1,4 @@
+use super::{entities::EntityIndex, nbt_key::index_block_entities, Shape};
 use crate::pattern_mapper::{match_palette, match_palette_adapt};
 use crate::{Match, SearchBehavior};
 use math::round::ceil;
@@ -29,6 +30,35 @@ pub fn search_reference(
             .unwrap();
         assert!(input.block_data.len() >= volume);
     }
+
+    let check_be = !search_behavior.ignore_block_entities
+        && (!schem.block_entities.is_empty() || !pattern_schem.block_entities.is_empty());
+    let s_bes = if check_be {
+        index_block_entities(&schem)
+    } else {
+        Default::default()
+    };
+    let p_bes = if check_be {
+        index_block_entities(pattern_schem)
+    } else {
+        Default::default()
+    };
+    let check_be = !s_bes.is_empty() || !p_bes.is_empty();
+
+    let s_entities = schem.entities.as_deref().unwrap_or(&[]);
+    let p_entities = pattern_schem.entities.as_deref().unwrap_or(&[]);
+    let entity_index = if !search_behavior.ignore_entities
+        && (!s_entities.is_empty() || !p_entities.is_empty())
+    {
+        Some(EntityIndex::new(
+            s_entities,
+            p_entities,
+            Shape::from(pattern_schem),
+            pattern_schem.block_data.len(),
+        ))
+    } else {
+        None
+    };
 
     let pattern_schem = match_palette(&schem, pattern_schem, search_behavior.ignore_block_data);
 
@@ -65,10 +95,16 @@ pub fn search_reference(
     let schem_height = schem.height as usize;
     let schem_length = schem.length as usize;
 
-    let skip_amount = ceil(
-        (pattern_blocks * (1.0 - search_behavior.threshold)) as f64,
-        0,
-    ) as i32;
+    // When entity scoring is active, do not prune the reference block loop so
+    // differential tests independently verify `EntityIndex::block_skip`.
+    let skip_amount = if entity_index.is_some() {
+        i32::MAX
+    } else {
+        ceil(
+            (pattern_blocks * (1.0 - search_behavior.threshold)) as f64,
+            0,
+        ) as i32
+    };
 
     for y in 0..=schem_height - pattern_height {
         for z in 0..=schem_length - pattern_length {
@@ -91,7 +127,9 @@ pub fn search_reference(
                             {
                                 continue 'inner;
                             }
-                            if data != pattern_data {
+                            if data != pattern_data
+                                || (check_be && s_bes.get(&index) != p_bes.get(&pattern_index))
+                            {
                                 not_matching += 1;
                                 if not_matching >= skip_amount {
                                     break 'outer;
@@ -101,7 +139,12 @@ pub fn search_reference(
                     }
                 }
 
-                if not_matching < skip_amount {
+                if let Some(idx) = &entity_index {
+                    if let Some(m) = idx.evaluate(x, y, z, not_matching, search_behavior.threshold)
+                    {
+                        matches.push(m);
+                    }
+                } else if not_matching < skip_amount {
                     matches.push(Match {
                         x: x as u16,
                         y: y as u16,

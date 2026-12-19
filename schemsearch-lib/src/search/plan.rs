@@ -3,9 +3,9 @@ use super::{
     kernel::Code,
     prepare::PAD,
     tuning::{Filter, Order, Scan},
-    Grid,
+    Grid, Hit,
 };
-use crate::{Match, SearchBehavior};
+use crate::SearchBehavior;
 
 pub(super) struct Plan<'a, C> {
     pub grid: &'a Grid,
@@ -25,7 +25,7 @@ pub(super) fn execute<C: Code>(
     air: u32,
     b: SearchBehavior,
     scan: Scan<'_>,
-) -> Result<Vec<Match>, String> {
+) -> Result<Vec<Hit>, String> {
     let t = scan.tuning;
     let n = pattern.len().min(g.p.volume());
     let mut offsets = Vec::with_capacity(n);
@@ -116,7 +116,7 @@ pub(super) fn execute<C: Code>(
     })
 }
 
-pub(super) fn all(g: &Grid, count: i32) -> Vec<Match> {
+pub(super) fn all(g: &Grid, count: i32) -> Vec<Hit> {
     let mut out = Vec::with_capacity(g.origins.volume());
     for (y, z, _) in g.rows() {
         for x in 0..g.origins.w {
@@ -182,7 +182,7 @@ impl<C: Code> Plan<'_, C> {
             .collect()
     }
 
-    fn truncated(&self, eq: bool) -> Vec<Match> {
+    fn truncated(&self, eq: bool) -> Vec<Hit> {
         let mut out = Vec::new();
         for (y, z, base) in self.grid.rows() {
             for x in 0..self.grid.origins.w {

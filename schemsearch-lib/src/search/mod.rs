@@ -1,9 +1,11 @@
 mod boxsum;
+mod entities;
 mod kernel;
 #[cfg(target_arch = "x86_64")]
 mod kernel_avx2;
 #[cfg(target_arch = "x86_64")]
 mod kernel_avx512;
+mod nbt_key;
 mod opencl;
 mod plan;
 mod prepare;
@@ -61,6 +63,14 @@ impl Shape {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Hit {
+    pub x: u16,
+    pub y: u16,
+    pub z: u16,
+    pub mismatches: i32,
+}
+
 struct Grid {
     s: Shape,
     p: Shape,
@@ -74,12 +84,23 @@ impl Grid {
             .flat_map(move |y| (0..self.origins.l).map(move |z| (y, z, self.s.index(0, y, z))))
     }
     #[inline]
-    fn emit(&self, out: &mut Vec<Match>, x: usize, y: usize, z: usize, count: i32) {
-        out.push(Match {
+    fn emit(&self, out: &mut Vec<Hit>, x: usize, y: usize, z: usize, count: i32) {
+        out.push(Hit {
             x: x as u16,
             y: y as u16,
             z: z as u16,
-            percent: (self.blocks as i32 - count) as f32 / self.blocks,
+            mismatches: count,
         });
+    }
+    fn into_matches(&self, hits: Vec<Hit>) -> Vec<Match> {
+        let blocks_i = self.blocks as i32;
+        hits.into_iter()
+            .map(|h| Match {
+                x: h.x,
+                y: h.y,
+                z: h.z,
+                percent: (blocks_i - h.mismatches) as f32 / self.blocks,
+            })
+            .collect()
     }
 }

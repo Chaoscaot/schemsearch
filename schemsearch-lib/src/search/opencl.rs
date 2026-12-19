@@ -1,7 +1,7 @@
 //! Optional OpenCL scan backend. Preparation, pruning and scoring stay on the CPU.
 mod ffi;
 
-use super::{kernel::Code, plan::Plan, tuning};
+use super::{kernel::Code, plan::Plan, tuning, Hit};
 use crate::{Match, SearchBehavior};
 use ffi::{Api, Handle};
 use schemsearch_files::SpongeSchematic;
@@ -305,7 +305,7 @@ impl OpenClSearcher {
         &self,
         plan: &Plan<C>,
         eq: bool,
-    ) -> Result<Option<Vec<Match>>, String> {
+    ) -> Result<Option<Vec<Hit>>, String> {
         let g = plan.grid;
         let origins = g.origins;
         let count = origins.volume();
@@ -577,5 +577,42 @@ mod tests {
         cl.device.max_alloc = 1;
         compare(&cl, &p, &p, b); // oversized buffer
         assert!(cl.pool.get_mut().unwrap().is_empty());
+    }
+
+    #[test]
+    fn block_entities_and_entities() {
+        let Some(cl) = device() else { return };
+        let mut s = schematic(16, 2, 2, 4);
+        let mut p = schematic(2, 1, 1, 4);
+        let mut d = nbt::CompoundTag::new();
+        d.insert_str("CustomName", "target");
+        p.block_entities.push(schemsearch_files::BlockEntity {
+            id: "minecraft:chest".into(),
+            pos: [0, 0, 0],
+            data: d.clone(),
+        });
+        s.block_entities.push(schemsearch_files::BlockEntity {
+            id: "minecraft:chest".into(),
+            pos: [5, 1, 1],
+            data: d.clone(),
+        });
+        p.entities = Some(vec![schemsearch_files::Entity {
+            id: "minecraft:armor_stand".into(),
+            pos: [0.5, 0.0, 0.5],
+            data: d.clone(),
+        }]);
+        s.entities = Some(vec![schemsearch_files::Entity {
+            id: "minecraft:armor_stand".into(),
+            pos: [5.5, 1.0, 1.5],
+            data: d,
+        }]);
+        for ignore_be in [false, true] {
+            for ignore_ent in [false, true] {
+                let mut b = behavior(0, 0.9);
+                b.ignore_block_entities = ignore_be;
+                b.ignore_entities = ignore_ent;
+                compare(&cl, &s, &p, b);
+            }
+        }
     }
 }
