@@ -24,8 +24,8 @@ package de.chaoscaot.schemsearch;
  *                        same as the CLI's {@code --ignore-data}
  * @param ignoreAir       same as the CLI's {@code --ignore-air}
  * @param airAsAny        same as the CLI's {@code --air-as-any}
- * @param threshold       minimum share of matching blocks, from 0 (inclusive) to 1 (exclusive);
- *                        same as the CLI's {@code --threshold}
+ * @param threshold       share of matching blocks a match must exceed, from 0 (inclusive) to 1 (exclusive);
+ *                        same cutoff as the CLI's {@code --threshold}
  * @param limit           maximum number of matches to return, 0 for no limit; same as the CLI's {@code --limit}.
  *                        Like the CLI, the native search still collects every match before applying the limit.
  */

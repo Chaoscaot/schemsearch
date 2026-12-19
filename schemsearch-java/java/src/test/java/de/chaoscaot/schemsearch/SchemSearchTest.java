@@ -17,13 +17,18 @@
 
 package de.chaoscaot.schemsearch;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystem;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -32,6 +37,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
 
 /**
  * Dependency-free smoke test for the JNI bindings. Expected values come from
@@ -55,6 +62,7 @@ public final class SchemSearchTest {
         run("fromBytes equals load", SchemSearchTest::fromBytesEqualsLoad);
         run("load reads paths inside a ZIP file", SchemSearchTest::loadFromZip);
         run("load errors throw IOException", SchemSearchTest::loadErrors);
+        run("corrupt block data throws IOException naming the file", SchemSearchTest::corruptBlockData);
         run("closed schematics are rejected", SchemSearchTest::closedSchematic);
         run("invalid options are rejected", SchemSearchTest::invalidOptions);
         run("pattern larger than schematic", SchemSearchTest::patternLargerThanSchematic);
@@ -189,6 +197,40 @@ public final class SchemSearchTest {
         expectThrows(NullPointerException.class, () -> Schematic.load(null));
     }
 
+    /** Fills BlockData with 0xFF, a VarInt that never ends, which makes the decoder panic. */
+    private static void corruptBlockData() throws IOException {
+        byte[] raw;
+        try (InputStream in = new GZIPInputStream(Files.newInputStream(tests.resolve("endstone.schem")))) {
+            raw = in.readAllBytes();
+        }
+        byte[] name = "BlockData".getBytes(StandardCharsets.US_ASCII);
+        int at = -1;
+        for (int i = 0; at < 0 && i + name.length <= raw.length; i++) {
+            if (Arrays.equals(raw, i, i + name.length, name, 0, name.length)) {
+                at = i + name.length;
+            }
+        }
+        check(at > 0, "BlockData tag not found");
+        int len = ByteBuffer.wrap(raw, at, 4).getInt();
+        Arrays.fill(raw, at + 4, at + 4 + len, (byte) 0xFF);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(out)) {
+            gzip.write(raw);
+        }
+        Path file = Files.createTempFile("corrupt", ".schem");
+        try {
+            Files.write(file, out.toByteArray());
+            try {
+                Schematic.load(file).close();
+                throw new AssertionError("corrupt schematic loaded");
+            } catch (IOException e) {
+                check(e.getMessage().contains(file.getFileName().toString()), "message lacks file name: " + e);
+            }
+        } finally {
+            Files.deleteIfExists(file);
+        }
+    }
+
     private static void closedSchematic() throws IOException {
         Schematic simple = load("simple.schem");
         simple.close();
@@ -321,10 +363,7 @@ public final class SchemSearchTest {
         try {
             holding.countDown();
             closing.await();
-            second.acquire();
-            second.release();
-        } catch (IllegalStateException closed) {
-            // Expected: second was closed while first was held.
+            expectThrows(IllegalStateException.class, second::acquire);
         } finally {
             first.release();
         }

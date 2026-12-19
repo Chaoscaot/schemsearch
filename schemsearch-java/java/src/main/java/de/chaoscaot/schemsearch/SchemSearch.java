@@ -71,7 +71,7 @@ public final class SchemSearch {
             }
         } finally {
             schematic.release();
-            // Keep both alive until released, in case the caller passed temporaries.
+            // Defensive: the search count, not reachability, keeps the handles alive.
             Reference.reachabilityFence(schematic);
             Reference.reachabilityFence(pattern);
         }

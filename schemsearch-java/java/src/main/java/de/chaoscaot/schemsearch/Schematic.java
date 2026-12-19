@@ -120,7 +120,12 @@ public final class Schematic implements AutoCloseable {
      */
     public static Schematic load(Path path) throws IOException {
         Objects.requireNonNull(path, "path");
-        return fromBytes(Files.readAllBytes(path));
+        byte[] bytes = Files.readAllBytes(path);
+        try {
+            return fromBytes(bytes);
+        } catch (IOException e) {
+            throw new IOException(path + ": " + e.getMessage(), e);
+        }
     }
 
     /**

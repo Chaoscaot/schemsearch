@@ -120,7 +120,10 @@ pub extern "system" fn Java_de_chaoscaot_schemsearch_Native_loadBytes<'local>(
 ) -> jlong {
     guard(&mut env, 0, |env| {
         let bytes = env.convert_byte_array(&bytes)?;
-        let schematic = SpongeSchematic::load_bytes(&bytes).map_err(Error::Io)?;
+        // The decoder panics on some malformed data; report that as an invalid file.
+        let schematic = catch_unwind(|| SpongeSchematic::load_bytes(&bytes))
+            .map_err(|p| Error::Io(format!("invalid schematic: {}", panic_message(&*p))))?
+            .map_err(Error::Io)?;
         Ok(into_handle(schematic))
     })
 }
