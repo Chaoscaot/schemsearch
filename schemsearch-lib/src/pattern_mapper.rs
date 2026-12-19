@@ -20,7 +20,7 @@ use nbt::CompoundTag;
 use schemsearch_files::SpongeSchematic;
 use crate::normalize_data;
 
-fn create_reverse_palette(schem: &SpongeSchematic) -> Vec<&str> {
+pub(crate) fn create_reverse_palette(schem: &SpongeSchematic) -> Vec<&str> {
     let mut reverse_palette = Vec::with_capacity(schem.palette_max as usize);
     (0..schem.palette_max).for_each(|_| reverse_palette.push(""));
     for (key, value) in schem.palette.iter() {

@@ -32,6 +32,16 @@ Simple search
 schemsearch-cli tests/endstone.schem tests/simple.schem
 ```
 
+To opt into OpenCL scanning, install an OpenCL 1.2 runtime and device driver, then run
+
+```bash
+schemsearch-cli --opencl tests/gray_castle_complex.schem tests/warships
+```
+
+The CLI prefers a GPU and can use another available OpenCL device. It compiles the scan program once per invocation, so short searches may run faster on the default CPU path. If initialization fails, the CLI exits with an error. If a scan fails, the CLI warns on stderr and retries that schematic on the CPU.
+
+Library callers can reuse a single `schemsearch_lib::OpenClSearcher` across threads. No OpenCL SDK is needed to build the project.
+
 ### Help
 The rest of the valid parameters can be found by using the help command.
 ```bash

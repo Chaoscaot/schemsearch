@@ -19,6 +19,8 @@ pub mod pattern_mapper;
 pub mod search;
 pub mod nbt_search;
 
+pub use search::OpenClSearcher;
+
 use serde::{Serialize, Deserialize};
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
